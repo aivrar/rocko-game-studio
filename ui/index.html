@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self'; connect-src 'none';">
+  <title>Rocko Game Studio</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body data-mode="regular">
+  <div id="studio-root" class="studio-shell">
+    <!-- Top Workbench Toolbar -->
+    <header class="studio-topbar">
+      <div class="topbar-group brand-group">
+        <div class="brand-badge" aria-hidden="true">RGS</div>
+        <div class="brand-copy">
+          <h1 class="brand-title">Rocko Game Studio</h1>
+          <div class="brand-meta">
+            <span id="host-status-pill" class="status-pill status-standalone">Standalone</span>
+            <span id="revision-pill" class="status-pill status-neutral">rev 1</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-group project-group">
+        <label class="sr-only" for="project-select">Project</label>
+        <select id="project-select" class="ctrl-select" title="Switch active game project"></select>
+        <button id="btn-new-project" class="btn btn-secondary" type="button" title="Create project from template">+ New</button>
+        <button id="btn-refresh-project" class="btn btn-ghost" type="button" title="Reload project from host">Reload</button>
+      </div>
+
+      <div class="topbar-group mode-group" role="group" aria-label="Engine mode">
+        <button id="btn-mode-2d" class="btn btn-seg active" type="button">2D Engine</button>
+        <button id="btn-mode-3d" class="btn btn-seg" type="button">3D Engine</button>
+      </div>
+
+      <div class="topbar-group transport-group" role="group" aria-label="Playtest controls">
+        <button id="btn-play" class="btn btn-primary" type="button">Play</button>
+        <button id="btn-pause" class="btn btn-secondary" type="button" disabled>Pause</button>
+        <button id="btn-step" class="btn btn-secondary" type="button" title="Step 1 physics frame (16.7ms)">Step</button>
+        <button id="btn-hot-reload" class="btn btn-ghost" type="button" title="Hot-reload current scene snapshot">Hot-Reload</button>
+      </div>
+
+      <div class="topbar-group actions-group">
+        <button id="btn-playtest" class="btn btn-secondary" type="button" title="Run headless invariant checks and Playwright plan">Playtest QA</button>
+        <button id="btn-export" class="btn btn-accent" type="button" title="Export playable HTML5 / itch.io bundle">Export HTML5</button>
+        <button id="btn-runtime" class="btn btn-ghost" type="button" title="Runtime health and co-drive session">Status</button>
+      </div>
+    </header>
+
+    <!-- Main 3-Column Game Studio Workspace -->
+    <main class="workbench">
+      <!-- Left Sidebar: Hierarchy / Templates / External Bridges -->
+      <aside class="panel sidebar-left" aria-label="Project explorer">
+        <nav class="tab-bar" role="tablist" aria-label="Left panels">
+          <button class="tab-btn active" type="button" role="tab" data-left-tab="hierarchy" aria-selected="true">Hierarchy</button>
+          <button class="tab-btn" type="button" role="tab" data-left-tab="templates" aria-selected="false">Templates</button>
+          <button class="tab-btn" type="button" role="tab" data-left-tab="bridges" aria-selected="false">Bridges</button>
+        </nav>
+
+        <!-- Hierarchy Pane -->
+        <section id="left-pane-hierarchy" class="tab-pane active">
+          <div class="pane-toolbar">
+            <label class="sr-only" for="scene-select">Active scene</label>
+            <select id="scene-select" class="ctrl-select grow" title="Active scene"></select>
+            <button id="btn-add-scene" class="btn btn-xs btn-secondary" type="button" title="Add new scene">+ Scene</button>
+          </div>
+          <div class="pane-toolbar compact">
+            <button id="btn-add-entity" class="btn btn-xs btn-primary" type="button">+ Entity</button>
+            <button id="btn-dup-entity" class="btn btn-xs btn-secondary" type="button">Duplicate</button>
+            <button id="btn-del-entity" class="btn btn-xs btn-danger" type="button">Delete</button>
+          </div>
+          <ul id="hierarchy-list" class="entity-list" role="listbox" aria-label="Scene entities"></ul>
+        </section>
+
+        <!-- Template Gallery Pane -->
+        <section id="left-pane-templates" class="tab-pane">
+          <div class="pane-scroll">
+            <p class="pane-hint">Launch a playable template locally or persist it via <code>project_create</code>.</p>
+            <div id="template-gallery" class="template-grid"></div>
+            <form id="create-project-form" class="mini-form">
+              <h3 class="mini-heading">Create Backend Project</h3>
+              <label class="field-label">
+                <span>Project Name</span>
+                <input id="new-project-name" class="ctrl-input" type="text" placeholder="Neon Runner" required>
+              </label>
+              <label class="field-label">
+                <span>Engine Template</span>
+                <select id="new-project-template" class="ctrl-select">
+                  <option value="phaser_2d">2D Platformer / Arena (phaser_2d)</option>
+                  <option value="threejs_3d">3D Explorer (threejs_3d)</option>
+                  <option value="playcanvas_3d">Physics Sandbox (playcanvas_3d)</option>
+                  <option value="godot_bridge">Godot 4 Bridge (godot_bridge)</option>
+                </select>
+              </label>
+              <button class="btn btn-primary full-width" type="submit">Create Project</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- External Engine Bridges Pane -->
+        <section id="left-pane-bridges" class="tab-pane">
+          <div class="pane-scroll">
+            <div class="pane-toolbar compact">
+              <span class="pane-label">Read-Only Engine Probe</span>
+              <button id="btn-probe-bridges" class="btn btn-xs btn-secondary" type="button">Probe</button>
+            </div>
+            <p class="pane-hint">Detects locally installed engines and optional WASM/JS packs. Zero auto-downloads.</p>
+            <div id="bridge-engines-list" class="bridge-card-list"></div>
+            <h3 class="mini-heading">Optional Runtime Packs</h3>
+            <div id="bridge-packs-list" class="pack-chip-list"></div>
+            <form id="bridge-sync-form" class="mini-form">
+              <h3 class="mini-heading">Non-Destructive Sync Plan</h3>
+              <label class="field-label">
+                <span>Target Engine</span>
+                <select id="sync-target" class="ctrl-select">
+                  <option value="godot">Godot 4 (project.godot + .tscn + .gd)</option>
+                  <option value="unity">Unity MCP Target</option>
+                  <option value="unreal">Unreal EngineWire MCP</option>
+                </select>
+              </label>
+              <label class="field-label">
+                <span>Output Folder (off C:)</span>
+                <input id="sync-output-dir" class="ctrl-input" type="text" value="/mnt/e/AgentRocko_exports/godot-sync" placeholder="/mnt/e/AgentRocko_exports/sync">
+              </label>
+              <button class="btn btn-secondary full-width" type="submit">Generate Sync Plan</button>
+            </form>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Center Column: Playable Canvas Viewport + Bottom Workbench Dock -->
+      <section class="stage-center" aria-label="Viewport and workbench">
+        <div class="viewport-shell">
+          <canvas id="game-canvas" class="game-canvas" tabindex="0" aria-label="Playable 2D and 3D game viewport"></canvas>
+
+          <div class="viewport-hud hud-top-left">
+            <span id="hud-mode" class="hud-chip">2D EDIT</span>
+            <span id="hud-fps" class="hud-chip">60 FPS</span>
+            <span id="hud-entities" class="hud-chip">0 Entities</span>
+            <span id="hud-score" class="hud-chip hud-accent">Score: 0</span>
+          </div>
+
+          <div class="viewport-hud hud-top-right">
+            <button id="btn-toggle-grid" class="hud-toggle active" type="button" title="Toggle grid">Grid</button>
+            <button id="btn-toggle-colliders" class="hud-toggle active" type="button" title="Toggle physics colliders">Colliders</button>
+            <button id="btn-toggle-rigs" class="hud-toggle active" type="button" title="Toggle Rigby2D bones / 3D gizmos">Rigs/Gizmo</button>
+            <button id="btn-audio-mute" class="hud-toggle" type="button" title="Mute or unmute Web Audio">SFX On</button>
+          </div>
+
+          <div class="viewport-hud hud-bottom-left">
+            <span id="hud-controls-hint" class="hud-hint">WASD/Arrows: Move | Space: Jump/Action | Drag: Move/Orbit | Wheel: Zoom</span>
+          </div>
+        </div>
+
+        <!-- Bottom Workbench Dock -->
+        <section class="panel bottom-dock" aria-label="Assets, FX Lab, Scripts, and Console">
+          <nav class="tab-bar" role="tablist" aria-label="Bottom dock panels">
+            <button class="tab-btn active" type="button" role="tab" data-bottom-tab="assets" aria-selected="true">Asset Tray</button>
+            <button class="tab-btn" type="button" role="tab" data-bottom-tab="fx" aria-selected="false">PixelFX &amp; jsfxr Lab</button>
+            <button class="tab-btn" type="button" role="tab" data-bottom-tab="scripts" aria-selected="false">Script Editor</button>
+            <button class="tab-btn" type="button" role="tab" data-bottom-tab="console" aria-selected="false">Co-Drive &amp; QA</button>
+          </nav>
+
+          <!-- Asset Tray Pane -->
+          <div id="bottom-pane-assets" class="tab-pane active dock-pane">
+            <div class="dock-split">
+              <div class="dock-main">
+                <div id="asset-tray-list" class="asset-grid"></div>
+              </div>
+              <form id="asset-import-form" class="dock-side mini-form">
+                <h3 class="mini-heading">Import Studio Asset</h3>
+                <div class="form-row">
+                  <label class="field-label grow">
+                    <span>Name</span>
+                    <input id="asset-name" class="ctrl-input" type="text" placeholder="hero_rig.glb" required>
+                  </label>
+                  <label class="field-label">
+                    <span>Type</span>
+                    <select id="asset-kind" class="ctrl-select">
+                      <option value="glb_mesh">GLB Mesh (3D Studio)</option>
+                      <option value="obj_mesh">OBJ Mesh (3D Studio)</option>
+                      <option value="wav_audio">WAV SFX (Rocko DAW)</option>
+                      <option value="midi_track">MIDI Track (Rocko DAW)</option>
+                      <option value="sprite">2D Sprite</option>
+                      <option value="material">Material</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="field-label">
+                  <span>Source Path (off C:, optional for procedural)</span>
+                  <input id="asset-source-path" class="ctrl-input" type="text" placeholder="/mnt/e/Rocko3D/hero_rig.glb">
+                </label>
+                <button class="btn btn-secondary full-width" type="submit">Import into Tray</button>
+              </form>
+            </div>
+          </div>
+
+          <!-- PixelFX & jsfxr Lab Pane -->
+          <div id="bottom-pane-fx" class="tab-pane dock-pane">
+            <div class="dock-split fx-split">
+              <!-- PixelFX 244-Preset Particle Studio -->
+              <div class="fx-column">
+                <div class="fx-header">
+                  <h3 class="mini-heading">PixelFX Particle Lab (244 Presets)</h3>
+                  <span id="pixelfx-count" class="badge-mini">244 ready</span>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">
+                    <span>Category</span>
+                    <select id="pixelfx-category" class="ctrl-select"></select>
+                  </label>
+                  <label class="field-label grow">
+                    <span>Preset</span>
+                    <select id="pixelfx-preset" class="ctrl-select"></select>
+                  </label>
+                  <label class="field-label narrow">
+                    <span>Seed</span>
+                    <input id="pixelfx-seed" class="ctrl-input" type="number" value="42" min="1" max="99999">
+                  </label>
+                </div>
+                <div class="fx-actions">
+                  <button id="btn-fx-burst" class="btn btn-xs btn-primary" type="button">Burst in Viewport</button>
+                  <button id="btn-fx-attach" class="btn btn-xs btn-secondary" type="button">Attach to Entity</button>
+                  <button id="btn-fx-synth-vfx" class="btn btn-xs btn-ghost" type="button">Synth via Backend</button>
+                </div>
+                <div id="pixelfx-meta" class="fx-telemetry"></div>
+              </div>
+
+              <!-- jsfxr Procedural SFX & Web Audio Synth -->
+              <div class="fx-column">
+                <div class="fx-header">
+                  <h3 class="mini-heading">jsfxr SFX &amp; Web Audio Synth</h3>
+                  <button id="btn-music-toggle" class="btn btn-xs btn-secondary" type="button">Synth Loop: Off</button>
+                </div>
+                <div id="jsfxr-presets" class="chip-row"></div>
+                <div class="form-row">
+                  <label class="field-label">
+                    <span>Waveform</span>
+                    <select id="sfx-wave" class="ctrl-select">
+                      <option value="square">Square</option>
+                      <option value="sawtooth">Sawtooth</option>
+                      <option value="triangle">Triangle</option>
+                      <option value="sine">Sine</option>
+                      <option value="noise">Noise</option>
+                    </select>
+                  </label>
+                  <label class="field-label grow">
+                    <span>Pitch (<span id="sfx-freq-val">440</span> Hz)</span>
+                    <input id="sfx-freq" class="ctrl-range" type="range" min="80" max="1600" value="440">
+                  </label>
+                  <label class="field-label grow">
+                    <span>Decay (<span id="sfx-decay-val">220</span> ms)</span>
+                    <input id="sfx-decay" class="ctrl-range" type="range" min="40" max="900" value="220">
+                  </label>
+                </div>
+                <div class="fx-actions">
+                  <button id="btn-sfx-play" class="btn btn-xs btn-primary" type="button">Play SFX</button>
+                  <button id="btn-sfx-synth" class="btn btn-xs btn-ghost" type="button">Generate WAV Spec</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Script Editor Pane -->
+          <div id="bottom-pane-scripts" class="tab-pane dock-pane">
+            <div class="script-toolbar">
+              <label class="sr-only" for="script-select">Script file</label>
+              <select id="script-select" class="ctrl-select"></select>
+              <input id="script-new-name" class="ctrl-input script-name-input" type="text" placeholder="new_script.js">
+              <button id="btn-script-new" class="btn btn-xs btn-secondary" type="button">+ New</button>
+              <span id="script-sha-badge" class="badge-mini mono" title="Optimistic SHA-256 lock">sha: unsaved</span>
+              <button id="btn-script-save" class="btn btn-xs btn-primary" type="button">Save Script</button>
+            </div>
+            <label class="sr-only" for="script-editor-area">Script source</label>
+            <textarea id="script-editor-area" class="script-textarea" spellcheck="false" placeholder="// Write game logic script here..."></textarea>
+          </div>
+
+          <!-- Co-Drive & QA Console Pane -->
+          <div id="bottom-pane-console" class="tab-pane dock-pane">
+            <div class="console-toolbar">
+              <span id="codrive-badge" class="badge-mini">Co-Drive: human</span>
+              <button id="btn-codrive-sync" class="btn btn-xs btn-secondary" type="button">Sync Session</button>
+              <button id="btn-run-preflight" class="btn btn-xs btn-secondary" type="button">Preflight</button>
+              <button id="btn-run-playtest" class="btn btn-xs btn-primary" type="button">Run Playtest Plan</button>
+              <button id="btn-clear-log" class="btn btn-xs btn-ghost" type="button">Clear Log</button>
+            </div>
+            <div id="console-log" class="console-log" aria-live="polite"></div>
+          </div>
+        </section>
+      </section>
+
+      <!-- Right Sidebar: Entity Inspector -->
+      <aside class="panel sidebar-right" aria-label="Entity inspector">
+        <div class="panel-header">
+          <h2 class="panel-title">Inspector</h2>
+          <span id="inspector-entity-id" class="badge-mini mono">none</span>
+        </div>
+        <div id="inspector-empty" class="inspector-empty">
+          Select an entity in the Hierarchy or Viewport to inspect Transform, Physics, Collider, Rigby2D, and VFX properties.
+        </div>
+        <form id="inspector-form" class="inspector-form hidden">
+          <fieldset class="insp-group">
+            <legend>Identity</legend>
+            <div class="form-row">
+              <label class="field-label grow">
+                <span>Name</span>
+                <input id="insp-name" class="ctrl-input" type="text">
+              </label>
+              <label class="field-label">
+                <span>Role</span>
+                <select id="insp-role" class="ctrl-select">
+                  <option value="player">Player</option>
+                  <option value="platform">Platform</option>
+                  <option value="enemy">Enemy</option>
+                  <option value="collectible">Collectible</option>
+                  <option value="prop">Prop / Mesh</option>
+                  <option value="goal">Goal / Portal</option>
+                  <option value="hazard">Hazard</option>
+                  <option value="vfx">VFX Emitter</option>
+                </select>
+              </label>
+            </div>
+            <div class="form-row">
+              <label class="field-label grow">
+                <span>Shape / Mesh</span>
+                <select id="insp-shape" class="ctrl-select">
+                  <option value="box">Box / Block</option>
+                  <option value="sphere">Sphere / Orb</option>
+                  <option value="pyramid">Pyramid / Crystal</option>
+                  <option value="pillar">Pillar / Cylinder</option>
+                  <option value="portal">Portal Ring</option>
+                </select>
+              </label>
+              <label class="field-label color-field">
+                <span>Color</span>
+                <input id="insp-color" class="ctrl-color" type="color" value="#38bdf8">
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset class="insp-group">
+            <legend>Transform</legend>
+            <div class="grid-3">
+              <label class="field-label"><span>X</span><input id="insp-x" class="ctrl-input num" type="number" step="1"></label>
+              <label class="field-label"><span>Y</span><input id="insp-y" class="ctrl-input num" type="number" step="1"></label>
+              <label class="field-label"><span>Z</span><input id="insp-z" class="ctrl-input num" type="number" step="1"></label>
+            </div>
+            <div class="grid-3">
+              <label class="field-label"><span>W</span><input id="insp-w" class="ctrl-input num" type="number" step="1" min="4"></label>
+              <label class="field-label"><span>H</span><input id="insp-h" class="ctrl-input num" type="number" step="1" min="4"></label>
+              <label class="field-label"><span>D</span><input id="insp-d" class="ctrl-input num" type="number" step="1" min="4"></label>
+            </div>
+            <div class="grid-2">
+              <label class="field-label"><span>Rotation (deg)</span><input id="insp-rot" class="ctrl-input num" type="number" step="5"></label>
+              <label class="field-label"><span>Visible</span>
+                <select id="insp-visible" class="ctrl-select">
+                  <option value="true">Yes</option>
+                  <option value="false">Hidden</option>
+                </select>
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset class="insp-group">
+            <legend>Physics &amp; Collision (Rapier)</legend>
+            <div class="grid-2">
+              <label class="field-label">
+                <span>Body</span>
+                <select id="insp-body" class="ctrl-select">
+                  <option value="static">Static</option>
+                  <option value="fixed">Fixed</option>
+                  <option value="dynamic">Dynamic</option>
+                  <option value="kinematic">Kinematic</option>
+                </select>
+              </label>
+              <label class="field-label">
+                <span>Collider</span>
+                <select id="insp-collider" class="ctrl-select">
+                  <option value="box">Box</option>
+                  <option value="circle">Circle</option>
+                  <option value="capsule">Capsule</option>
+                  <option value="sphere">Sphere</option>
+                  <option value="none">None</option>
+                </select>
+              </label>
+            </div>
+            <div class="grid-3">
+              <label class="field-label"><span>VX</span><input id="insp-vx" class="ctrl-input num" type="number" step="10"></label>
+              <label class="field-label"><span>VY</span><input id="insp-vy" class="ctrl-input num" type="number" step="10"></label>
+              <label class="field-label"><span>VZ</span><input id="insp-vz" class="ctrl-input num" type="number" step="10"></label>
+            </div>
+            <div class="grid-3">
+              <label class="field-label"><span>Mass</span><input id="insp-mass" class="ctrl-input num" type="number" step="0.1" min="0"></label>
+              <label class="field-label"><span>Bounce</span><input id="insp-restitution" class="ctrl-input num" type="number" step="0.05" min="0" max="1.5"></label>
+              <label class="field-label"><span>Grav</span><input id="insp-gravity" class="ctrl-input num" type="number" step="0.1" min="-2" max="5"></label>
+            </div>
+          </fieldset>
+
+          <fieldset class="insp-group">
+            <legend>Rigby2D Animation &amp; Links</legend>
+            <div class="grid-2">
+              <label class="field-label">
+                <span>2D Rig</span>
+                <select id="insp-rig-preset" class="ctrl-select">
+                  <option value="none">None</option>
+                  <option value="humanoid">Humanoid</option>
+                  <option value="drone">Hover Drone</option>
+                  <option value="turret">Turret</option>
+                </select>
+              </label>
+              <label class="field-label">
+                <span>Clip</span>
+                <select id="insp-rig-clip" class="ctrl-select">
+                  <option value="idle">Idle</option>
+                  <option value="run">Run</option>
+                  <option value="jump">Jump</option>
+                  <option value="attack">Attack</option>
+                </select>
+              </label>
+            </div>
+            <div class="grid-2">
+              <label class="field-label">
+                <span>VFX Preset</span>
+                <select id="insp-vfx" class="ctrl-select"></select>
+              </label>
+              <label class="field-label">
+                <span>Script</span>
+                <select id="insp-script" class="ctrl-select"></select>
+              </label>
+            </div>
+          </fieldset>
+
+          <div class="inspector-footer">
+            <button id="btn-inspector-save" class="btn btn-primary grow" type="submit">Apply &amp; Sync</button>
+            <button id="btn-inspector-revert" class="btn btn-ghost" type="button">Revert</button>
+          </div>
+        </form>
+      </aside>
+    </main>
+
+    <!-- Status Footer -->
+    <footer class="studio-footer">
+      <span id="footer-status" class="footer-msg">Ready. Press Play or pick a Template to playtest in 2D/3D.</span>
+      <span id="footer-storage" class="footer-meta mono">MIT • Offline Canvas Runtime</span>
+    </footer>
+
+    <!-- Modal Dialog for Export / Status / Sync Plan / Conflict -->
+    <div id="studio-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="modal-title" class="modal-title">Dialog</h2>
+          <button id="btn-modal-close" class="btn btn-xs btn-ghost" type="button" aria-label="Close">Close</button>
+        </div>
+        <div id="modal-body" class="modal-body"></div>
+        <div id="modal-actions" class="modal-actions"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

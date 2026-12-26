@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+data/
+DESIGN_BRIEF.md
+tmp*/

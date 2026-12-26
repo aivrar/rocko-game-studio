@@ -1,0 +1,2006 @@
+{
+  "schema_version": 1,
+  "app_id": "rocko-game-studio",
+  "name": "Rocko Game Studio",
+  "description": "Co-driven 2D and 3D game workbench with playable portable Canvas exports.",
+  "version": "0.1.0",
+  "tier": 2,
+  "isolate_from_shared": true,
+  "uses_rocko_components": [],
+  "python": {
+    "version": "3.14.7",
+    "entrypoint": "src/main.py",
+    "requirements": [],
+    "allow_source_builds": false
+  },
+  "permissions": [
+    "data.read",
+    "data.write",
+    "workspace.read",
+    "workspace.write"
+  ],
+  "resources": {
+    "gpu": false,
+    "min_vram_mb": 0,
+    "max_timeout_seconds": 60
+  },
+  "ui": {
+    "entrypoint": "ui/index.html"
+  },
+  "tools": [
+    {
+      "name": "project_list",
+      "description": "List saved game projects and starter templates.",
+      "handler": "python",
+      "permissions": [
+        "data.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false,
+        "required": []
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "integer"
+              },
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "current_revision": {
+                "type": "integer"
+              },
+              "current_sha256": {
+                "type": "string"
+              },
+              "lock_owner": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "code",
+              "message"
+            ]
+          },
+          "projects": {
+            "type": "array"
+          },
+          "templates": {
+            "type": "array"
+          },
+          "next_offset": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    {
+      "name": "project_create",
+      "description": "Create a 2D or 3D game project with revision 1. The optional project root must be an existing directory.",
+      "handler": "python",
+      "permissions": [
+        "data.write",
+        "workspace.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "project_root": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "template": {
+            "type": "string"
+          },
+          "template_id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "dimension": {
+            "type": "string"
+          },
+          "root_path": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "integer"
+              },
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "current_revision": {
+                "type": "integer"
+              },
+              "current_sha256": {
+                "type": "string"
+              },
+              "lock_owner": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "code",
+              "message"
+            ]
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "project": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    {
+      "name": "project_get",
+      "description": "Load a project's scenes, entities, scripts, assets and revision.",
+      "handler": "python",
+      "permissions": [
+        "data.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "project_id"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "integer"
+              },
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "current_revision": {
+                "type": "integer"
+              },
+              "current_sha256": {
+                "type": "string"
+              },
+              "lock_owner": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "code",
+              "message"
+            ]
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "project": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    {
+      "name": "scene_edit",
+      "description": "Add, update, upsert or delete a scene, entity, physics body, collider or 2D rig using its project revision.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "data.write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "op": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "scene_id": {
+            "type": "string"
+          },
+          "entity_id": {
+            "type": "string"
+          },
+          "scene": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "width": {
+                "type": "number"
+              },
+              "height": {
+                "type": "number"
+              },
+              "background": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "entity": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "color": {
+                "type": "string"
+              },
+              "position": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "velocity": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "size": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "script": {
+                "type": "string"
+              },
+              "vfx": {
+                "type": "string"
+              },
+              "sfx": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              },
+              "physics": {
+                "type": "object",
+                "properties": {
+                  "body_type": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "mass": {
+                    "type": "number"
+                  },
+                  "restitution": {
+                    "type": "number"
+                  },
+                  "friction": {
+                    "type": "number"
+                  },
+                  "collider": {
+                    "type": "object",
+                    "properties": {
+                      "shape": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "type": "string"
+                      },
+                      "radius": {
+                        "type": "number"
+                      },
+                      "height": {
+                        "type": "number"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              },
+              "collider": {
+                "type": "object",
+                "properties": {
+                  "shape": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "radius": {
+                    "type": "number"
+                  },
+                  "height": {
+                    "type": "number"
+                  },
+                  "half_height": {
+                    "type": "number"
+                  },
+                  "size": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  },
+                  "half_extents": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "rig": {
+                "type": "object",
+                "properties": {
+                  "bones": {
+                    "type": "array"
+                  },
+                  "tracks": {
+                    "type": "array"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "physics": {
+            "type": "object",
+            "properties": {
+              "body_type": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "mass": {
+                "type": "number"
+              },
+              "restitution": {
+                "type": "number"
+              },
+              "friction": {
+                "type": "number"
+              },
+              "collider": {
+                "type": "object",
+                "properties": {
+                  "shape": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "radius": {
+                    "type": "number"
+                  },
+                  "height": {
+                    "type": "number"
+                  },
+                  "half_height": {
+                    "type": "number"
+                  },
+                  "size": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  },
+                  "half_extents": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "collider": {
+            "type": "object",
+            "properties": {
+              "shape": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "radius": {
+                "type": "number"
+              },
+              "height": {
+                "type": "number"
+              },
+              "half_height": {
+                "type": "number"
+              },
+              "size": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "half_extents": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "rig": {
+            "type": "object",
+            "properties": {
+              "bones": {
+                "type": "array"
+              },
+              "tracks": {
+                "type": "array"
+              }
+            },
+            "additionalProperties": false
+          },
+          "patch": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "color": {
+                "type": "string"
+              },
+              "position": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "velocity": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "size": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "script": {
+                "type": "string"
+              },
+              "vfx": {
+                "type": "string"
+              },
+              "sfx": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              },
+              "physics": {
+                "type": "object",
+                "properties": {
+                  "body_type": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "mass": {
+                    "type": "number"
+                  },
+                  "restitution": {
+                    "type": "number"
+                  },
+                  "friction": {
+                    "type": "number"
+                  },
+                  "collider": {
+                    "type": "object",
+                    "properties": {
+                      "shape": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "type": "string"
+                      },
+                      "radius": {
+                        "type": "number"
+                      },
+                      "height": {
+                        "type": "number"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              },
+              "collider": {
+                "type": "object",
+                "properties": {
+                  "shape": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "radius": {
+                    "type": "number"
+                  },
+                  "height": {
+                    "type": "number"
+                  },
+                  "half_height": {
+                    "type": "number"
+                  },
+                  "size": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  },
+                  "half_extents": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "rig": {
+                "type": "object",
+                "properties": {
+                  "bones": {
+                    "type": "array"
+                  },
+                  "tracks": {
+                    "type": "array"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "color": {
+                "type": "string"
+              },
+              "position": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "velocity": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "size": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "script": {
+                "type": "string"
+              },
+              "vfx": {
+                "type": "string"
+              },
+              "sfx": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              },
+              "physics": {
+                "type": "object",
+                "properties": {
+                  "body_type": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "mass": {
+                    "type": "number"
+                  },
+                  "restitution": {
+                    "type": "number"
+                  },
+                  "friction": {
+                    "type": "number"
+                  },
+                  "collider": {
+                    "type": "object",
+                    "properties": {
+                      "shape": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "type": "string"
+                      },
+                      "radius": {
+                        "type": "number"
+                      },
+                      "height": {
+                        "type": "number"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              },
+              "collider": {
+                "type": "object",
+                "properties": {
+                  "shape": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "radius": {
+                    "type": "number"
+                  },
+                  "height": {
+                    "type": "number"
+                  },
+                  "half_height": {
+                    "type": "number"
+                  },
+                  "size": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  },
+                  "half_extents": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "rig": {
+                "type": "object",
+                "properties": {
+                  "bones": {
+                    "type": "array"
+                  },
+                  "tracks": {
+                    "type": "array"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "project_id",
+          "expected_revision"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "integer"
+              },
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "current_revision": {
+                "type": "integer"
+              },
+              "current_sha256": {
+                "type": "string"
+              },
+              "lock_owner": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "code",
+              "message"
+            ]
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "project": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    {
+      "name": "script_write",
+      "description": "Save at most 8192 UTF-8 bytes of JavaScript, Python or JSON behavior data. Use the previous digest to update a script.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "data.write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "script_id": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "expected_sha256": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "project_id"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "integer"
+              },
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "current_revision": {
+                "type": "integer"
+              },
+              "current_sha256": {
+                "type": "string"
+              },
+              "lock_owner": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "code",
+              "message"
+            ]
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "project": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "script": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    {
+      "name": "asset_import",
+      "description": "Link a contained GLB, OBJ, WAV, MIDI, PNG or JPEG file, or register procedural sprite or material metadata.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "data.write",
+        "workspace.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "source_path": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "asset_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "license": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "procedural": {
+            "type": "object",
+            "properties": {
+              "color": {
+                "type": "string"
+              },
+              "shape": {
+                "type": "string"
+              },
+              "width": {
+                "type": "integer"
+              },
+              "height": {
+                "type": "integer"
+              },
+              "preset": {
+                "type": "string"
+              },
+              "seed": {
+                "type": "integer"
+              },
+              "size": {
+                "type": "number"
+              },
+              "metalness": {
+                "type": "number"
+              },
+              "roughness": {
+                "type": "number"
+              },
+              "kind": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "color": {
+                "type": "string"
+              },
+              "shape": {
+                "type": "string"
+              },
+              "width": {
+                "type": "integer"
+              },
+              "height": {
+                "type": "integer"
+              },
+              "preset": {
+                "type": "string"
+              },
+              "seed": {
+                "type": "integer"
+              },
+              "size": {
+                "type": "number"
+              },
+              "metalness": {
+                "type": "number"
+              },
+              "roughness": {
+                "type": "number"
+              },
+              "kind": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "project_id"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "integer"
+              },
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "current_revision": {
+                "type": "integer"
+              },
+              "current_sha256": {
+                "type": "string"
+              },
+              "lock_owner": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "code",
+              "message"
+            ]
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "project": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "asset": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    {
+      "name": "fx_synth",
+      "description": "Generate seeded PixelFX-style particles, retro PCM WAV sound effects, or both.",
+      "handler": "python",
+      "permissions": [
+        "data.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "preset": {
+            "type": "string"
+          },
+          "preset_id": {
+            "type": "string"
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "sfx_preset": {
+            "type": "string"
+          },
+          "sample_rate": {
+            "type": "integer"
+          },
+          "duration": {
+            "type": "number"
+          },
+          "duration_seconds": {
+            "type": "number"
+          }
+        },
+        "additionalProperties": false,
+        "required": []
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "integer"
+              },
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "current_revision": {
+                "type": "integer"
+              },
+              "current_sha256": {
+                "type": "string"
+              },
+              "lock_owner": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "code",
+              "message"
+            ]
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "preset": {
+            "type": "string"
+          },
+          "preset_count": {
+            "type": "integer"
+          },
+          "vfx": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "sfx": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    {
+      "name": "playtest_plan",
+      "description": "Check scene bounds, colliders, scripts and references, sample a fixed-step simulation and return a Playwright spec.",
+      "handler": "python",
+      "permissions": [
+        "data.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "frames": {
+            "type": "integer"
+          },
+          "run": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "project_id"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "integer"
+              },
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "current_revision": {
+                "type": "integer"
+              },
+              "current_sha256": {
+                "type": "string"
+              },
+              "lock_owner": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "code",
+              "message"
+            ]
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "counts": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "issues": {
+            "type": "array"
+          },
+          "issue_count": {
+            "type": "integer"
+          },
+          "simulation": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "playwright_script": {
+            "type": "string"
+          },
+          "checks": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    {
+      "name": "export_html5",
+      "description": "Write a portable Canvas game, asset manifest and digest receipt to a dedicated export directory.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "workspace.read",
+        "workspace.write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "output_dir": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "project_id",
+          "output_dir"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "integer"
+              },
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "current_revision": {
+                "type": "integer"
+              },
+              "current_sha256": {
+                "type": "string"
+              },
+              "lock_owner": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "code",
+              "message"
+            ]
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "output_dir": {
+            "type": "string"
+          },
+          "index_path": {
+            "type": "string"
+          },
+          "assets_manifest_path": {
+            "type": "string"
+          },
+          "receipt_path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "receipt": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    {
+      "name": "bridge_status",
+      "description": "Discover optional engine commands and local packages without launching them.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "workspace.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "project_root": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": []
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "integer"
+              },
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "current_revision": {
+                "type": "integer"
+              },
+              "current_sha256": {
+                "type": "string"
+              },
+              "lock_owner": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "code",
+              "message"
+            ]
+          },
+          "bridges": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "packs": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    {
+      "name": "bridge_sync_plan",
+      "description": "Return a Godot starter project or a proposed Unity or Unreal scene handoff without applying it.",
+      "handler": "python",
+      "permissions": [
+        "data.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "output_dir": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "engine": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "project_id"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "integer"
+              },
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "current_revision": {
+                "type": "integer"
+              },
+              "current_sha256": {
+                "type": "string"
+              },
+              "lock_owner": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "code",
+              "message"
+            ]
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "plan": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    {
+      "name": "game_session_state",
+      "description": "Read or update a co-drive lock, per-actor cursor, active scene or bounded playtest log.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "data.write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "action": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "string"
+          },
+          "active_scene": {
+            "type": "string"
+          },
+          "scene_id": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "log": {
+            "type": "string"
+          },
+          "playtest": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "project_id"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "integer"
+              },
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "current_revision": {
+                "type": "integer"
+              },
+              "current_sha256": {
+                "type": "string"
+              },
+              "lock_owner": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "code",
+              "message"
+            ]
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "session": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    {
+      "name": "preflight",
+      "description": "Validate game structure, asset licenses, link integrity and export size budgets.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "workspace.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "project_id"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "integer"
+              },
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "current_revision": {
+                "type": "integer"
+              },
+              "current_sha256": {
+                "type": "string"
+              },
+              "lock_owner": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "code",
+              "message"
+            ]
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "export_ready": {
+            "type": "boolean"
+          },
+          "checks": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "issues": {
+            "type": "array"
+          },
+          "size_bytes": {
+            "type": "integer"
+          },
+          "max_project_bytes": {
+            "type": "integer"
+          },
+          "linked_asset_bytes": {
+            "type": "integer"
+          },
+          "max_asset_bytes": {
+            "type": "integer"
+          },
+          "licenses": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    {
+      "name": "runtime_status",
+      "description": "Report the app version, SQLite health, storage location and built-in engine templates.",
+      "handler": "python",
+      "permissions": [
+        "data.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false,
+        "required": []
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "integer"
+              },
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "current_revision": {
+                "type": "integer"
+              },
+              "current_sha256": {
+                "type": "string"
+              },
+              "lock_owner": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "code",
+              "message"
+            ]
+          },
+          "version": {
+            "type": "string"
+          },
+          "db_health": {
+            "type": "string"
+          },
+          "storage_path": {
+            "type": "string"
+          },
+          "db_path": {
+            "type": "string"
+          },
+          "templates": {
+            "type": "array"
+          },
+          "allowed_roots": {
+            "type": "array"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ]
+      }
+    }
+  ],
+  "source": {
+    "kind": "local"
+  }
+}
