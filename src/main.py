@@ -35,7 +35,7 @@ storage = sys.modules[f"{_PACKAGE}.storage"]
 engine = sys.modules[f"{_PACKAGE}.engine"]
 exports = sys.modules[f"{_PACKAGE}.exports"]
 DB_PATH = storage.DB_PATH
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 RESPONSE_BYTES = 36_000
 MANIFEST = json.loads((_SRC.parent / "rocko-app.json").read_text(encoding="utf-8"))
 SCHEMAS = {tool["name"]: tool["input_schema"] for tool in MANIFEST["tools"]}
@@ -253,7 +253,8 @@ def _handle(tool, arguments, context, session_action):
         with storage.database(db) as conn:
             health = "uninitialized" if conn is None else conn.execute("PRAGMA quick_check(1)").fetchone()[0]
         return {"version": VERSION, "db_health": health, "storage_path": str(db), "db_path": str(db),
-                "templates": engine.TEMPLATES, "allowed_roots": [str(root) for root in storage.ROOTS]}
+                "templates": engine.TEMPLATES, "allowed_roots": [str(root) for root in storage.ROOTS],
+                "bridges": exports.bridge_status(storage.APP_ROOT)["bridges"]}
     if tool == "fx_synth":
         result = engine.synth_fx(arguments)
         if "project_id" in arguments:

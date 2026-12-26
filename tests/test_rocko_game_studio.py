@@ -1,11 +1,13 @@
 """Standard-library contract and workflow tests for Rocko Game Studio."""
 
+import hashlib
 import importlib.util
 import json
 import tempfile
 import unittest
 import warnings
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,13 +34,23 @@ class GameStudioTests(unittest.TestCase):
     def test_manifest_is_strict_and_complete(self):
         manifest = APP.MANIFEST
         self.assertEqual(manifest["app_id"], "rocko-game-studio")
-        self.assertEqual(manifest["version"], "0.1.0")
+        self.assertEqual(manifest["version"], "0.2.0")
         tools = {entry["name"]: entry for entry in manifest["tools"]}
         self.assertEqual(len(tools), 14)
+        forbidden = {"minLength", "maxLength", "minItems", "maxItems", "pattern"}
         for entry in tools.values():
-            schema = entry["input_schema"]
-            self.assertIs(schema["additionalProperties"], False)
-            self.assertFalse({"minLength", "maxLength", "minItems", "maxItems", "pattern"} & set(json.dumps(schema).replace('"', ' ').split()))
+            with self.subTest(tool=entry["name"]):
+                schemas = [entry["input_schema"], entry["output_schema"]]
+                while schemas:
+                    schema = schemas.pop()
+                    self.assertFalse(forbidden.intersection(schema))
+                    if "object" in schema["type"]:
+                        self.assertIs(schema["additionalProperties"], False)
+                    schemas.extend(schema.get("properties", {}).values())
+                    if "items" in schema:
+                        schemas.append(schema["items"])
+        self.assertEqual(tools["runtime_status"]["output_schema"]["properties"]["bridges"],
+                         {"type": "object", "additionalProperties": False, "properties": {}})
 
     def test_project_lifecycle_revision_conflict_and_isolation(self):
         created = self.create_project()
@@ -107,7 +119,80 @@ class GameStudioTests(unittest.TestCase):
         self.assertTrue(unlocked["ok"])
         status = self.call("runtime_status")
         self.assertTrue(status["ok"])
-        self.assertEqual(status["version"], "0.1.0")
+        self.assertEqual(status["version"], "0.2.0")
+
+    def test_gelatin_template_playtest_preflight_and_export(self):
+        templates = [
+            {"id": "phaser_2d", "name": "2D Platformer", "mode": "2d", "gameplay": "platformer"},
+            {"id": "threejs_3d", "name": "3D Explorer", "mode": "3d", "gameplay": "explorer"},
+            {"id": "playcanvas_3d", "name": "Physics Sandbox", "mode": "3d", "gameplay": "sandbox"},
+            {"id": "godot_bridge", "name": "Top-Down Arena", "mode": "2d", "gameplay": "top_down"},
+            {"id": "gelatin_3d", "name": "Gelatin 3D (Zero-Dep WebGPU)", "mode": "3d", "gameplay": "explorer"},
+        ]
+        for tool in ("project_list", "runtime_status"):
+            with self.subTest(tool=tool):
+                result = self.call(tool)
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(result["templates"], templates)
+
+        project = self.create_project(template="gelatin_3d")["project"]
+        self.assertEqual((project["template"], project["mode"], project["gameplay"]),
+                         ("gelatin_3d", "3d", "explorer"))
+        arguments = {"project_id": project["project_id"], "expected_revision": 1}
+        playtest = self.call("playtest_plan", {**arguments, "frames": 60})
+        self.assertTrue(playtest["ok"], playtest)
+        self.assertTrue(playtest["passed"], playtest["issues"])
+        self.assertEqual(playtest["simulation"]["frames"], 60)
+        preflight = self.call("preflight", arguments)
+        self.assertTrue(preflight["ok"], preflight)
+        self.assertTrue(preflight["export_ready"], preflight["issues"])
+
+        output = Path(self.tmp.name) / "gelatin-bundle"
+        exported = self.call("export_html5", {**arguments, "output_dir": str(output)})
+        self.assertTrue(exported["ok"], exported)
+        index = (output / "index.html").read_bytes()
+        self.assertTrue(index.startswith(b"<!doctype html>"))
+        self.assertIn(b"<canvas ", index)
+        data = index.split(b'<script id="game-data" type="application/json">', 1)[1].split(b"</script>", 1)[0]
+        self.assertEqual(json.loads(data)["project"]["template"], "gelatin_3d")
+        self.assertEqual(exported["sha256"], hashlib.sha256(index).hexdigest())
+
+    def test_raea_read_only_bridge_status_and_plan(self):
+        project = self.create_project(template="gelatin_3d")["project"]
+        output = Path(self.tmp.name) / "raea-handoff"
+        metadata = {
+            "source": "shinyobjectz/raea",
+            "license": "FSL-1.1-ALv2 (converts to Apache-2.0 after 2 years) — user-installed external React/TS + Rust/Bevy GPU runtime",
+            "bundled": False,
+        }
+        for executable in (None, "/usr/local/bin/raea"):
+            with self.subTest(executable=executable):
+                expected = {**metadata, "ready": executable is not None,
+                            "command": "raea" if executable else None}
+                for tool in ("bridge_status", "runtime_status"):
+                    with patch.object(APP.exports.shutil, "which", side_effect={"raea": executable}.get) as which:
+                        status = self.call(tool, read_only=True)
+                    which.assert_any_call("raea")
+                    self.assertTrue(status["ok"], status)
+                    self.assertEqual(status["bridges"]["raea"], expected)
+
+                with patch.object(APP.exports.shutil, "which", return_value=executable) as which:
+                    result = self.call("bridge_sync_plan", {
+                        "project_id": project["project_id"], "target": "raea", "output_dir": str(output),
+                    }, read_only=True)
+                which.assert_called_once_with("raea")
+                self.assertTrue(result["ok"], result)
+                plan = result["plan"]
+                self.assertEqual(plan["target"], "raea")
+                self.assertEqual(plan["engine"], "raea")
+                self.assertEqual({key: plan[key] for key in expected}, {**expected, "command": executable})
+                self.assertTrue(any("FSL-1.1-ALv2" in step for step in plan["steps"]))
+                self.assertEqual(plan["scenes"], [{
+                    "id": scene["id"],
+                    "entities": [{"id": entity["id"], "position": entity["position"]} for entity in scene["entities"]],
+                } for scene in project["scenes"]])
+                self.assertEqual(plan["files"], {})
+                self.assertFalse(output.exists())
 
     def test_response_budget_and_warning_free_connections(self):
         with warnings.catch_warnings(record=True) as seen:

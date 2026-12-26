@@ -17,6 +17,7 @@ TEMPLATES = [
     {"id": "threejs_3d", "name": "3D Explorer", "mode": "3d", "gameplay": "explorer"},
     {"id": "playcanvas_3d", "name": "Physics Sandbox", "mode": "3d", "gameplay": "sandbox"},
     {"id": "godot_bridge", "name": "Top-Down Arena", "mode": "2d", "gameplay": "top_down"},
+    {"id": "gelatin_3d", "name": "Gelatin 3D (Zero-Dep WebGPU)", "mode": "3d", "gameplay": "explorer"},
 ]
 SCRIPT_BYTES = 8_192
 ASSET_FORMATS = {

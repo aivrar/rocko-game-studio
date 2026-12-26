@@ -18,12 +18,17 @@ COMMANDS = {
     "material_maker": ("material-maker", "material_maker"),
     "unity_mcp": ("unity-mcp", "unity_mcp"),
     "unreal_mcp": ("unreal-enginewire-mcp", "unreal-mcp", "enginewire"),
+    "raea": ("raea",),
 }
 PACKAGES = {
     "three": ("three",), "playcanvas": ("playcanvas",), "phaser": ("phaser",),
     "rapier": ("@dimforge/rapier3d-compat", "@dimforge/rapier2d-compat", "@dimforge/rapier3d", "rapier"),
     "rigby2d": ("rigby2d",),
+    "gelatin": ("gelatin",),
 }
+
+RAEA_SOURCE = "shinyobjectz/raea"
+RAEA_LICENSE = "FSL-1.1-ALv2 (converts to Apache-2.0 after 2 years) — user-installed external React/TS + Rust/Bevy GPU runtime"
 
 
 def bridge_status(root):
@@ -33,6 +38,7 @@ def bridge_status(root):
         bridges[engine] = {"ready": command is not None, "command": command}
     godot_mcp = next((name for name in ("godot-ai-mcp", "godot-mcp") if shutil.which(name)), None)
     bridges["godot"].update(mcp_ready=godot_mcp is not None, mcp_command=godot_mcp)
+    bridges["raea"].update(source=RAEA_SOURCE, license=RAEA_LICENSE, bundled=False)
     packs = {}
     for engine, packages in PACKAGES.items():
         package = None
@@ -52,8 +58,8 @@ def bridge_status(root):
 
 
 def bridge_plan(project, target, output_dir):
-    if target not in {"godot", "unity", "unreal", "unity_mcp", "unreal_mcp"}:
-        raise StudioError(400, "invalid_argument", "Choose Godot, Unity or Unreal.")
+    if target not in {"godot", "unity", "unreal", "unity_mcp", "unreal_mcp", "raea"}:
+        raise StudioError(400, "invalid_argument", "Choose Godot, Unity, Unreal or Raea.")
     engine = target.removesuffix("_mcp")
     plan = {"target": target, "engine": engine, "project_id": project["project_id"], "revision": project["revision"],
             "output_dir": str(output_dir) if output_dir else None, "files": {}, "steps": []}
@@ -80,7 +86,16 @@ def bridge_plan(project, target, output_dir):
         }
         plan["steps"] = ["Review the starter files.", "Copy the files into a new Godot 4 project and open the main scene."]
     else:
-        plan["steps"] = ["Confirm local MCP readiness.", "Create a new target project.", "Review and map scene entities before import."]
+        if engine == "raea":
+            command = shutil.which("raea")
+            plan.update(ready=bool(command), command=command, source=RAEA_SOURCE, license=RAEA_LICENSE, bundled=False)
+            plan["steps"] = [
+                "Verify the user-installed raea runtime is available on PATH.",
+                "Review the FSL-1.1-ALv2 license terms.",
+                "Manually map the scene entities into your external React/TS + Rust/Bevy workspace.",
+            ]
+        else:
+            plan["steps"] = ["Confirm local MCP readiness.", "Create a new target project.", "Review and map scene entities before import."]
         plan["scenes"] = [
             {"id": scene["id"], "entities": [
                 {"id": entity["id"], "position": xyz(entity.get("position", [0, 0]))}

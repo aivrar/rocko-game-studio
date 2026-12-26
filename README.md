@@ -22,7 +22,7 @@
 
 ---
 
-Rocko Game Studio is a local, co-driven workbench for editing and playtesting 2D and 3D game projects inside Agent Rocko's sandboxed Canvas. It provides an interactive 2D/3D viewport, 14 typed Python tools, isolated SQLite project persistence, deterministic PixelFX &amp; jsfxr-style effect generation, portable HTML5 export, and read-only readiness checks for optional local Godot, Unity, and Unreal Engine bridges.
+Rocko Game Studio v0.2.0 is a local, co-driven workbench for editing and playtesting 2D and 3D game projects inside Agent Rocko's sandboxed Canvas. It provides an interactive 2D/3D viewport, 14 typed Python tools, isolated SQLite project persistence, deterministic PixelFX &amp; jsfxr-style effect generation, portable HTML5 export, and read-only readiness checks for optional local Godot, Unity, Unreal Engine, and raea bridges.
 
 ## What it provides
 
@@ -31,8 +31,12 @@ Rocko Game Studio is a local, co-driven workbench for editing and playtesting 2D
 - A project asset tray for contained local files and procedural sprite or material metadata.
 - Deterministic PixelFX-style effect data and procedural WAV sound effects.
 - Headless scene and script checks, plus a Playwright test plan for exported games.
-- Self-contained HTML5 export and sanitized Godot, Unity, and Unreal sync plans.
+- Self-contained HTML5 export and sanitized Godot, Unity, Unreal, and raea sync plans.
 - Co-drive lock, cursor, active-scene, and playtest-log state.
+
+Choose `gelatin_3d` in `project_create` for a playable 3D explorer with headless playtests and portable Canvas HTML5 export. The template takes its name from Gelatin, Ian Cadle's MIT-licensed, zero-dependency WebGPU/WebGL2/WASM 3D engine for AI agents. [IanCadle/Gelatin](https://github.com/IanCadle/Gelatin)
+
+The optional `raea` bridge targets a user-installed external React/TS + Rust/Bevy GPU runtime. The bridge reports its license as `FSL-1.1-ALv2 (converts to Apache-2.0 after 2 years) — user-installed external React/TS + Rust/Bevy GPU runtime`. The tools use a read-only `shutil.which("raea")` PATH check and bundle zero FSL code. Call `bridge_sync_plan` with `target="raea"` for a manual scene handoff. [shinyobjectz/raea](https://github.com/shinyobjectz/raea)
 
 Optional runtimes are detected in place. The app does not install packages or download engine components. External bridge status is informational and does not execute a target engine.
 
@@ -74,7 +78,7 @@ This app is built for [**Agent Rocko**](https://github.com/aivrar/AgentRocko) �
 | [**Rocko App Manager**](https://github.com/aivrar/rocko-app-manager) | `v1.2.0` | Starter hub & visual App Builder — pin apps, wrap GitHub repos, design `rocko-app.json` blueprints | [Wiki](https://github.com/aivrar/rocko-app-manager/wiki) · [Releases](https://github.com/aivrar/rocko-app-manager/releases) |
 | [**Rocko DAW**](https://github.com/aivrar/rocko-daw) | `v0.3.0` | AI-native multi-track DAW — Web Audio synth, piano roll, per-track FX rack, deterministic 44.1 kHz game SFX WAVs, MIDI, FluidSynth & ACE-Step 1.5 | [Wiki](https://github.com/aivrar/rocko-daw/wiki) · [Releases](https://github.com/aivrar/rocko-daw/releases) |
 | [**Rocko 3D Studio**](https://github.com/aivrar/rocko-3d-studio) | `v0.2.0` | 3D Asset Factory — TRELLIS.2 image-to-3D, CPU procedural OBJ/glTF, UniRig planning, mesh repair, Gaussian splat inspection & Canvas 3D preview | [Wiki](https://github.com/aivrar/rocko-3d-studio/wiki) · [Releases](https://github.com/aivrar/rocko-3d-studio/releases) |
-| **Rocko Game Studio** *(this app)* | `v0.1.0` | Co-driven 2D & 3D playable game workbench (Phaser/Three.js/PlayCanvas/Rapier/Rigby2D/PixelFX/jsfxr), live Canvas playtest, HTML5 export & Godot/Unity/Unreal bridges | [Wiki](https://github.com/aivrar/rocko-game-studio/wiki) · [Releases](https://github.com/aivrar/rocko-game-studio/releases) |
+| **Rocko Game Studio** *(this app)* | `v0.2.0` | Co-driven 2D & 3D playable game workbench (Phaser/Three.js/PlayCanvas/Gelatin/Rapier/Rigby2D/PixelFX/jsfxr), live Canvas playtest, HTML5 export & Godot/Unity/Unreal/raea bridges | [Wiki](https://github.com/aivrar/rocko-game-studio/wiki) · [Releases](https://github.com/aivrar/rocko-game-studio/releases) |
 | [**Rocko CAD Studio**](https://github.com/aivrar/rocko-cad-studio) | `v0.1.0` | Code-first parametric mechanical CAD & 3D printing workbench in millimeters — 3D Canvas preview, printability checks, CadQuery scripts & binary STL/OBJ export | [Wiki](https://github.com/aivrar/rocko-cad-studio/wiki) · [Releases](https://github.com/aivrar/rocko-cad-studio/releases) |
 | [**Rocko Motion Studio**](https://github.com/aivrar/rocko-motion-studio) | `v0.1.0` | Code-first 60 FPS motion graphics, explainers & launch video workbench — shot recipes, beat-synced timeline, Brand Kits, `brag_from_repo`, HTML export & VME handoff | [Wiki](https://github.com/aivrar/rocko-motion-studio/wiki) · [Releases](https://github.com/aivrar/rocko-motion-studio/releases) |
 | [**Rocko Code IDE**](https://github.com/aivrar/rocko-code-ide) | `v0.1.0` | VS Code-inspired co-driven codebase workbench — live diffs, SHA-256 locking, local Git, diagnostics, bounded runner & Stage 2 OpenVSCode status | [Wiki](https://github.com/aivrar/rocko-code-ide/wiki) · [Releases](https://github.com/aivrar/rocko-code-ide/releases) |

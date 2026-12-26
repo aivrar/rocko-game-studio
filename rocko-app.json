@@ -3,7 +3,7 @@
   "app_id": "rocko-game-studio",
   "name": "Rocko Game Studio",
   "description": "Co-driven 2D and 3D game workbench with playable portable Canvas exports.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "tier": 2,
   "isolate_from_shared": true,
   "uses_rocko_components": [],
@@ -107,7 +107,7 @@
     },
     {
       "name": "project_create",
-      "description": "Create a 2D or 3D game project with revision 1. The optional project root must be an existing directory.",
+      "description": "Create a 2D or 3D game project with revision 1. Use gelatin_3d for the Gelatin 3D explorer starter. The optional project root must be an existing directory.",
       "handler": "python",
       "permissions": [
         "data.write",
@@ -1531,7 +1531,7 @@
     },
     {
       "name": "bridge_status",
-      "description": "Discover optional engine commands and local packages without launching them.",
+      "description": "Discover optional engine commands and local packages with read-only checks, including readiness and license information for the user-installed raea runtime.",
       "handler": "python",
       "permissions": [
         "data.read",
@@ -1613,7 +1613,7 @@
     },
     {
       "name": "bridge_sync_plan",
-      "description": "Return a Godot starter project or a proposed Unity or Unreal scene handoff without applying it.",
+      "description": "Return a Godot starter project or a manual scene handoff plan for Unity, Unreal or the user-installed raea runtime.",
       "handler": "python",
       "permissions": [
         "data.read"
@@ -1922,7 +1922,7 @@
     },
     {
       "name": "runtime_status",
-      "description": "Report the app version, SQLite health, storage location and built-in engine templates.",
+      "description": "Report the app version, SQLite health, storage location, built-in templates including gelatin_3d, and local bridge readiness including raea.",
       "handler": "python",
       "permissions": [
         "data.read"
@@ -1991,6 +1991,11 @@
           },
           "allowed_roots": {
             "type": "array"
+          },
+          "bridges": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
           }
         },
         "additionalProperties": false,
