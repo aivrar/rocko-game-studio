@@ -11,7 +11,7 @@ from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 DB_PATH = APP_ROOT / "data" / "game_studio.sqlite3"
-ROOTS = (Path("/var/lib/agent-rocko"), Path("/mnt/e"))
+ROOTS = tuple(dict.fromkeys((Path("/var/lib/agent-rocko"), Path("/mnt/e"), APP_ROOT)))
 PROJECT_BYTES = 27_000
 ASSET_BYTES = 4 * 1024 * 1024
 BUNDLE_ASSET_BYTES = 12 * 1024 * 1024
