@@ -198,7 +198,7 @@
           },
           "project": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           }
         },
@@ -276,7 +276,7 @@
           },
           "project": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           }
         },
@@ -893,7 +893,7 @@
           },
           "project": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           }
         },
@@ -999,7 +999,7 @@
           },
           "project": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           },
           "sha256": {
@@ -1007,7 +1007,7 @@
           },
           "script": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           }
         },
@@ -1186,12 +1186,12 @@
           },
           "project": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           },
           "asset": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           }
         },
@@ -1297,12 +1297,12 @@
           },
           "vfx": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           },
           "sfx": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           },
           "project_id": {
@@ -1398,7 +1398,7 @@
           },
           "counts": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           },
           "issues": {
@@ -1409,7 +1409,7 @@
           },
           "simulation": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           },
           "playwright_script": {
@@ -1417,7 +1417,7 @@
           },
           "checks": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           }
         },
@@ -1519,7 +1519,7 @@
           },
           "receipt": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           }
         },
@@ -1596,12 +1596,12 @@
           },
           "bridges": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           },
           "packs": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           }
         },
@@ -1691,7 +1691,7 @@
           },
           "plan": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           }
         },
@@ -1802,7 +1802,7 @@
           },
           "session": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           }
         },
@@ -1890,7 +1890,7 @@
           },
           "checks": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           },
           "issues": {
@@ -1910,7 +1910,7 @@
           },
           "licenses": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           }
         },
@@ -1994,7 +1994,7 @@
           },
           "bridges": {
             "type": "object",
-            "additionalProperties": false,
+            "additionalProperties": true,
             "properties": {}
           }
         },

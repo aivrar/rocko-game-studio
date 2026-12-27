@@ -40,17 +40,22 @@ class GameStudioTests(unittest.TestCase):
         forbidden = {"minLength", "maxLength", "minItems", "maxItems", "pattern"}
         for entry in tools.values():
             with self.subTest(tool=entry["name"]):
-                schemas = [entry["input_schema"], entry["output_schema"]]
-                while schemas:
-                    schema = schemas.pop()
-                    self.assertFalse(forbidden.intersection(schema))
-                    if "object" in schema["type"]:
-                        self.assertIs(schema["additionalProperties"], False)
-                    schemas.extend(schema.get("properties", {}).values())
-                    if "items" in schema:
-                        schemas.append(schema["items"])
+                for field_name, allow_open in (("input_schema", False), ("output_schema", True)):
+                    schemas = [(entry[field_name], 0)]
+                    while schemas:
+                        schema, depth = schemas.pop()
+                        self.assertFalse(forbidden.intersection(schema))
+                        if "object" in schema["type"]:
+                            if allow_open and depth > 0:
+                                self.assertIsInstance(schema["additionalProperties"], bool)
+                            else:
+                                self.assertIs(schema["additionalProperties"], False)
+                        for child in schema.get("properties", {}).values():
+                            schemas.append((child, depth + 1))
+                        if "items" in schema:
+                            schemas.append((schema["items"], depth + 1))
         self.assertEqual(tools["runtime_status"]["output_schema"]["properties"]["bridges"],
-                         {"type": "object", "additionalProperties": False, "properties": {}})
+                         {"type": "object", "additionalProperties": True, "properties": {}})
 
     def test_project_lifecycle_revision_conflict_and_isolation(self):
         created = self.create_project()
