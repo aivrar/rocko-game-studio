@@ -103,7 +103,10 @@ def _project_list(arguments, context):
         raise storage.invalid("Use offset 0–1000000 and limit 1–50.")
     with storage.database(_db_path(context)) as conn:
         projects, more = storage.list_projects(conn, offset, limit)
-    return {"projects": projects, "templates": engine.TEMPLATES, "next_offset": offset + limit if more else None}
+    result = {"projects": projects, "templates": engine.TEMPLATES}
+    if more:
+        result["next_offset"] = offset + limit
+    return result
 
 
 def _project_create(arguments, context):
