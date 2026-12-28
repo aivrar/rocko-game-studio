@@ -1,33 +1,59 @@
 # Co-driving Rocko Game Studio
 
-Use this guide when an orchestrator or worker is asked to inspect or modify a project through Rocko Game Studio v0.2.1. The tool schemas in `rocko-app.json` define the exact accepted fields.
+Use this guide when an orchestrator or worker is asked to inspect, modify, install optional runtimes, or run live exports through Rocko Game Studio v0.3.0. The tool schemas in `rocko-app.json` define the exact accepted fields.
 
 ## Start with a read
 
 Call `runtime_status`, then `project_list`. Use `project_get` to load the target project's complete current state before proposing edits. Record its `revision`, active scene, script hashes, and asset IDs. If there is no project, use `project_create` with a clear name, a unique `project_id`, and one of the supported templates (`phaser_2d`, `threejs_3d`, `playcanvas_3d`, `godot_bridge`, or `gelatin_3d`).
 
-`gelatin_3d` is a 3D explorer starter named for Gelatin, Ian Cadle's MIT-licensed, zero-dependency WebGPU/WebGL2/WASM 3D engine for AI agents. Use Studio's headless playtest and portable Canvas HTML5 export for this template. [IanCadle/Gelatin](https://github.com/IanCadle/Gelatin)
+`gelatin_3d` is a 3D explorer starter named for Gelatin, Ian Cadle's MIT-licensed, zero-dependency WebGPU/WebGL2/WASM 3D engine for AI agents. Use Studio's headless playtest, portable Canvas HTML5 export, or install the `gelatin` JS pack via `bridge_install`. [IanCadle/Gelatin](https://github.com/IanCadle/Gelatin)
 
 ## Make bounded changes
 
 - Send scene and entity changes through `scene_edit`, including the revision you read as `expected_revision`.
 - Send script changes through `script_write`, preserving the current script SHA-256 as `expected_sha256` when replacing an existing script.
 - Add supported contained files or procedural metadata through `asset_import`. Give imported assets a useful name and declared license.
-- Keep paths under `/var/lib/agent-rocko` or `/mnt/e`. Avoid hidden components, `.git`, secrets, credentials, symlink escapes, and unsupported file formats.
-- In read-only contexts, limit work to inspection tools. Mutating tools must reject the operation.
+- Keep paths under `/var/lib/agent-rocko` or `/mnt/e`. Avoid C: drive paths (`/mnt/c`, `C:\`), hidden components, `.git`, secrets, credentials, symlink escapes, and unsupported file formats.
+- In read-only contexts, limit work to inspection tools (`project_list`, `project_get`, `fx_synth`, `playtest_plan`, `preflight`, `bridge_status`, `bridge_sync_plan`, `runtime_status`, and `game_session_state` with `action="get"`). Mutating tools including `bridge_install`, `bridge_remove`, and `bridge_run` reject read-only calls with `403`.
 
 Every successful project mutation advances the revision. A `409` means the state changed after it was read: fetch the project, compare the intended change with current content, and construct a fresh update. Never overwrite a newer revision with a stale full-document copy.
 
-## Validate and hand off
+## Validate and export
 
 Run `playtest_plan` after scene or script edits. Review reported invariant failures and any generated Playwright script; generating a script does not itself run a browser test. Run `preflight` before export and resolve missing assets, undeclared licenses, size limits, or invalid structure. Use `fx_synth` for deterministic effect parameters and WAV output.
 
-Call `export_html5` only with a valid project and a contained output directory. Review the bundle manifest and SHA-256 receipt. `bridge_status` only probes what is locally present; it must not install or download anything. `bridge_sync_plan` returns starter content or a sanitized plan for review. Treat it as a proposal, not an automatic sync operation.
+Call `export_html5` only with a valid project and a contained output directory. `export_html5` builds a self-contained portable HTML5 Canvas bundle (`index.html`, `assets-manifest.json`, `receipt.json`). It does **not** compile PWA service workers or Electron/Tauri desktop `.exe` binaries.
 
-For an optional `raea` handoff, check `bridge_status` or `runtime_status`, then call `bridge_sync_plan` with `target="raea"` to review steps and scene mappings. Studio uses a read-only `shutil.which("raea")` PATH check and bundles zero FSL code. The bridge reports `FSL-1.1-ALv2 (converts to Apache-2.0 after 2 years) — user-installed external React/TS + Rust/Bevy GPU runtime` for the target. [shinyobjectz/raea](https://github.com/shinyobjectz/raea)
+## Optional Engine Bridges & Packages (1-Click Install, Remove & Live Run)
 
-For shared editing, use `game_session_state` to read session state, acquire a lock with an actor identity before coordinated scene changes, and release it when done. Keep cursor and playtest log entries concise. Report the project ID, resulting revision, validation findings, and export receipt to the coordinating agent.
+`bridge_status` and `runtime_status` are strictly read-only probes across:
+1. **Shared runtimes** (`ROCKO_SHARED_RUNTIMES_DIR` or `<data_dir>/../../_shared_runtimes`, off C: — shared automatically between Rocko Motion Studio and Rocko Game Studio),
+2. **App runtime** (`<data_dir>/runtime`),
+3. **Project root `node_modules`** and system `PATH`.
 
-## Boundaries
+When the user explicitly asks to install or run an optional engine or JS pack:
 
-Do not claim that an external engine or Playwright ran unless it actually ran and produced evidence. Do not write outside the app's permitted roots, bypass revision or hash checks, install dependencies, or place secrets in assets. Use the manifest as the source of truth when this guide and a tool schema differ.
+- **Raea (`shinyobjectz/raea`, `FSL-1.1-ALv2`):**
+  - Zero FSL code is bundled with Rocko Game Studio.
+  - Install with `bridge_install(target="raea", accept_license=True)`. Calling without `accept_license=True` returns a structured `license_required` error with repo URL and license terms.
+  - Reuses an already-installed shared runtime in `<shared_runtimes>/raea` (with valid `install.json` and executable `bin/raea`) without re-downloading. Otherwise downloads the latest `raea-*-linux-x86_64.tar.gz` + `.sha256` from GitHub, verifies SHA-256 strictly, safely extracts `bin/raea` + companion shared libraries (`libraea_bundle.so`) and `share/` SDK files, runs a `--version`/`--help` smoke check, and writes an atomic `install.json` receipt.
+  - Execute live with `bridge_run(project_id=..., target="raea", action="export_and_render", run_check=True)` (or `action="check"`): writes a runnable React/TSX workspace to `<data_dir>/exports/<project_id>/raea/edit.tsx` and executes `raea render edit.tsx -o out.mp4`, returning real output path, byte size, SHA-256, `returncode`, `stdout`, and `stderr`.
+  - Remove with `bridge_remove(target="raea")`.
+
+- **Godot 4 (`godotengine/godot`, `MIT`):**
+  - Install with `bridge_install(target="godot", accept_license=True)`: downloads the latest `Godot_v*_linux.x86_64.zip` from GitHub releases into `<data_dir>/runtime/godot/`, verifies SHA-256 or `SHA512-SUMS.txt` when present, extracts `bin/godot4`, verifies `--version`, and writes `install.json`.
+  - Execute live with `bridge_run(project_id=..., target="godot", action="export_and_verify")`: writes `project.godot`, `main.tscn`, and `main.gd` to `<data_dir>/exports/<project_id>/godot/` and runs `godot4 --headless --path <dir> --quit`, returning real `stdout`, `stderr`, and `returncode`.
+  - Remove with `bridge_remove(target="godot")`.
+
+- **JS Engine Packs (`three`, `playcanvas`, `phaser`, `rapier`, `gelatin`, `rigby2d`, or `"all"`):**
+  - Install with `bridge_install(target="js_pack", package_name="three", accept_license=True)` (or `package_name="all"`). Runs real `npm install --prefix <data_dir>/runtime --cache <data_dir>/runtime/.npm-cache --no-audit --no-fund <pkg>` strictly off C:.
+  - Remove with `bridge_remove(target="js_pack", package_name=...)`.
+
+- **Unity / Unreal / Sync Plans:**
+  - `bridge_sync_plan` remains read-only and non-destructive, returning Godot starter files or sanitized scene handoff plans for Unity, Unreal, or Raea.
+
+## Co-drive & Boundaries
+
+For shared editing, use `game_session_state` to read session state, acquire a lock with an actor identity before coordinated scene changes, and release it when done. Keep cursor and playtest log entries concise. Report the project ID, resulting revision, validation findings, export receipts, and live `bridge_run` outputs honestly.
+
+Do not claim that an external engine, Playwright, or desktop `.exe` packager ran unless it actually ran and produced evidence. Never write to C: (`/mnt/c`, `C:\`), follow symlinks out of permitted roots, bypass license/checksum/revision checks, or place secrets in assets. Use `rocko-app.json` as the source of truth when this guide and a tool schema differ.

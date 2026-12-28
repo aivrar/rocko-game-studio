@@ -2,10 +2,16 @@
 
 import hashlib
 import importlib.util
+import io
 import json
+import os
+import stat
+import subprocess
+import tarfile
 import tempfile
 import unittest
 import warnings
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,27 +22,94 @@ APP = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(APP)
 
 
+class _FakeHTTPResponse:
+    def __init__(self, payload: bytes):
+        self._buf = io.BytesIO(payload)
+
+    def read(self, n=-1):
+        return self._buf.read(n)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self._buf.close()
+        return False
+
+
+def _make_fake_raea_tar_gz(binary_script: str, *, include_extra_files=True) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        script_bytes = binary_script.encode("utf-8")
+        info = tarfile.TarInfo("raea/bin/raea")
+        info.size = len(script_bytes)
+        info.mode = 0o755
+        tf.addfile(info, io.BytesIO(script_bytes))
+
+        if include_extra_files:
+            so_bytes = b"\x7fELFfake-libraea-bundle"
+            so_info = tarfile.TarInfo("raea/bin/libraea_bundle.so")
+            so_info.size = len(so_bytes)
+            so_info.mode = 0o644
+            tf.addfile(so_info, io.BytesIO(so_bytes))
+
+            sdk_js = b"export const raeaSdk = true;\n"
+            sdk_info = tarfile.TarInfo("raea/share/raea/sdk/react/js/node_modules/bevy-react/cli.js")
+            sdk_info.size = len(sdk_js)
+            sdk_info.mode = 0o755
+            tf.addfile(sdk_info, io.BytesIO(sdk_js))
+
+            bun_tag = b"bun-tag-marker\n"
+            tag_info = tarfile.TarInfo("raea/share/raea/sdk/react/js/node_modules/bevy-react/.bun-tag-deadbeef")
+            tag_info.size = len(bun_tag)
+            tag_info.mode = 0o644
+            tf.addfile(tag_info, io.BytesIO(bun_tag))
+
+            sym_info = tarfile.TarInfo("raea/share/raea/sdk/react/js/node_modules/.bin/bevy-cli")
+            sym_info.type = tarfile.SYMTYPE
+            sym_info.linkname = "../bevy-react/cli.js"
+            tf.addfile(sym_info)
+    return buf.getvalue()
+
+
+def _make_fake_godot_zip(binary_script: str, entry_name="Godot_v4.8-stable_linux.x86_64") -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zinfo = zipfile.ZipInfo(entry_name)
+        zinfo.external_attr = (0o100755 & 0xFFFF) << 16
+        zf.writestr(zinfo, binary_script.encode("utf-8"))
+    return buf.getvalue()
+
+
 class GameStudioTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=ROOT)
         self.addCleanup(self.tmp.cleanup)
-        self.context = {"data_dir": self.tmp.name, "actor": "unittest"}
+        self.shared_dir = Path(self.tmp.name) / "_shared_runtimes"
+        env_patch = patch.dict(os.environ, {"ROCKO_SHARED_RUNTIMES_DIR": str(self.shared_dir)})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        self.data_dir = Path(self.tmp.name) / "studio_data"
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.context = {"data_dir": str(self.data_dir), "actor": "unittest"}
 
     def call(self, tool, arguments=None, **context):
         return APP.invoke(tool, arguments or {}, {**self.context, **context})
 
     def create_project(self, template="phaser_2d", project_id="test-game"):
         result = self.call("project_create", {"name": "Test Game", "project_id": project_id, "template": template})
-        self.assertTrue(result["ok"])
+        self.assertTrue(result["ok"], result)
         self.assertEqual(result["revision"], 1)
         return result
 
     def test_manifest_is_strict_and_complete(self):
         manifest = APP.MANIFEST
         self.assertEqual(manifest["app_id"], "rocko-game-studio")
-        self.assertEqual(manifest["version"], "0.2.2")
+        self.assertEqual(manifest["version"], "0.3.0")
+        self.assertLess((ROOT / "rocko-app.json").stat().st_size, 65_536)
         tools = {entry["name"]: entry for entry in manifest["tools"]}
-        self.assertEqual(len(tools), 14)
+        self.assertEqual(len(tools), 17)
+        self.assertTrue({"bridge_install", "bridge_remove", "bridge_run"}.issubset(tools))
         forbidden = {"minLength", "maxLength", "minItems", "maxItems", "pattern"}
         for entry in tools.values():
             with self.subTest(tool=entry["name"]):
@@ -46,6 +119,8 @@ class GameStudioTests(unittest.TestCase):
                         schema, depth = schemas.pop()
                         self.assertFalse(forbidden.intersection(schema))
                         if "object" in schema["type"]:
+                            props = schema.get("properties", {})
+                            self.assertLessEqual(len(props), 32)
                             if allow_open and depth > 0:
                                 self.assertIsInstance(schema["additionalProperties"], bool)
                             else:
@@ -107,7 +182,7 @@ class GameStudioTests(unittest.TestCase):
         bridge = self.call("bridge_sync_plan", {"project_id": "test-game", "target": "godot"})
         self.assertTrue(bridge["ok"])
         self.assertIn("project.godot", bridge["plan"]["files"])
-        output = Path(self.tmp.name) / "bundle"
+        output = self.data_dir / "bundle"
         output.mkdir()
         exported = self.call("export_html5", {"project_id": "test-game", "output_dir": str(output)})
         self.assertTrue(exported["ok"])
@@ -124,7 +199,9 @@ class GameStudioTests(unittest.TestCase):
         self.assertTrue(unlocked["ok"])
         status = self.call("runtime_status")
         self.assertTrue(status["ok"])
-        self.assertEqual(status["version"], "0.2.2")
+        self.assertEqual(status["version"], "0.3.0")
+        self.assertEqual(status["shared_runtimes_dir"], str(self.shared_dir))
+        self.assertIn("packs", status)
 
     def test_gelatin_template_playtest_preflight_and_export(self):
         templates = [
@@ -152,7 +229,7 @@ class GameStudioTests(unittest.TestCase):
         self.assertTrue(preflight["ok"], preflight)
         self.assertTrue(preflight["export_ready"], preflight["issues"])
 
-        output = Path(self.tmp.name) / "gelatin-bundle"
+        output = self.data_dir / "gelatin-bundle"
         exported = self.call("export_html5", {**arguments, "output_dir": str(output)})
         self.assertTrue(exported["ok"], exported)
         index = (output / "index.html").read_bytes()
@@ -164,7 +241,7 @@ class GameStudioTests(unittest.TestCase):
 
     def test_raea_read_only_bridge_status_and_plan(self):
         project = self.create_project(template="gelatin_3d")["project"]
-        output = Path(self.tmp.name) / "raea-handoff"
+        output = self.data_dir / "raea-handoff"
         metadata = {
             "source": "shinyobjectz/raea",
             "license": "FSL-1.1-ALv2 (converts to Apache-2.0 after 2 years) — user-installed external React/TS + Rust/Bevy GPU runtime",
@@ -172,14 +249,23 @@ class GameStudioTests(unittest.TestCase):
         }
         for executable in (None, "/usr/local/bin/raea"):
             with self.subTest(executable=executable):
-                expected = {**metadata, "ready": executable is not None,
-                            "command": "raea" if executable else None}
+                expected_subset = {
+                    **metadata,
+                    "ready": executable is not None,
+                    "command": "raea" if executable else None,
+                    "path": executable,
+                    "version": None,
+                    "location": "system_path" if executable else None,
+                    "shared": False,
+                    "installable": True,
+                }
                 for tool in ("bridge_status", "runtime_status"):
                     with patch.object(APP.exports.shutil, "which", side_effect={"raea": executable}.get) as which:
                         status = self.call(tool, read_only=True)
                     which.assert_any_call("raea")
                     self.assertTrue(status["ok"], status)
-                    self.assertEqual(status["bridges"]["raea"], expected)
+                    for key, val in expected_subset.items():
+                        self.assertEqual(status["bridges"]["raea"][key], val)
 
                 with patch.object(APP.exports.shutil, "which", return_value=executable) as which:
                     result = self.call("bridge_sync_plan", {
@@ -190,7 +276,11 @@ class GameStudioTests(unittest.TestCase):
                 plan = result["plan"]
                 self.assertEqual(plan["target"], "raea")
                 self.assertEqual(plan["engine"], "raea")
-                self.assertEqual({key: plan[key] for key in expected}, {**expected, "command": executable})
+                self.assertEqual(plan["ready"], executable is not None)
+                self.assertEqual(plan["command"], executable)
+                self.assertEqual(plan["source"], metadata["source"])
+                self.assertEqual(plan["license"], metadata["license"])
+                self.assertIs(plan["bundled"], False)
                 self.assertTrue(any("FSL-1.1-ALv2" in step for step in plan["steps"]))
                 self.assertEqual(plan["scenes"], [{
                     "id": scene["id"],
@@ -199,12 +289,451 @@ class GameStudioTests(unittest.TestCase):
                 self.assertEqual(plan["files"], {})
                 self.assertFalse(output.exists())
 
+    def test_shared_runtime_path_derivation_and_security_rejections(self):
+        apps_root = Path(self.tmp.name) / "portable_apps"
+        game_data = apps_root / "rocko-game-studio" / "data"
+        motion_data = apps_root / "rocko-motion-studio" / "data"
+        game_data.mkdir(parents=True)
+        motion_data.mkdir(parents=True)
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ROCKO_SHARED_RUNTIMES_DIR", None)
+            game_shared = APP.storage.shared_runtimes_dir(game_data)
+            motion_shared = APP.storage.shared_runtimes_dir(motion_data)
+            self.assertEqual(game_shared, apps_root / "_shared_runtimes")
+            self.assertEqual(game_shared, motion_shared)
+
+        bad_paths = [
+            "/mnt/c/shared_runtimes",
+            "/mnt/C/shared_runtimes",
+            "/mnt/c",
+            "C:\\AgentRocko\\_shared_runtimes",
+            "c:/shared",
+            f"{self.tmp.name}/../escape",
+            "../relative_escape",
+        ]
+        for bad in bad_paths:
+            with self.subTest(bad_path=bad):
+                with patch.dict(os.environ, {"ROCKO_SHARED_RUNTIMES_DIR": bad}):
+                    res = self.call("bridge_status")
+                self.assertFalse(res["ok"])
+                self.assertEqual(res["error"]["status"], 400)
+
+        real_target = Path(self.tmp.name) / "real_shared"
+        real_target.mkdir()
+        sym_dir = Path(self.tmp.name) / "symlink_shared"
+        os.symlink(real_target, sym_dir)
+        with patch.dict(os.environ, {"ROCKO_SHARED_RUNTIMES_DIR": str(sym_dir)}):
+            res = self.call("bridge_status")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"]["status"], 400)
+
+    def test_raea_license_gate_and_read_only_enforcement(self):
+        self.create_project()
+        for args in ({"target": "raea"}, {"target": "raea", "accept_license": False}):
+            with self.subTest(args=args):
+                res = self.call("bridge_install", args)
+                self.assertFalse(res["ok"])
+                self.assertEqual(res["error"]["code"], "license_required")
+                self.assertEqual(res["error"]["repo"], "shinyobjectz/raea")
+                self.assertEqual(res["error"]["repo_url"], "https://github.com/shinyobjectz/raea")
+                self.assertIn("FSL-1.1-ALv2", res["error"]["license"])
+
+        for tool, args in (
+            ("bridge_install", {"target": "raea", "accept_license": True}),
+            ("bridge_remove", {"target": "raea"}),
+            ("bridge_run", {"project_id": "test-game", "target": "raea"}),
+        ):
+            with self.subTest(read_only_tool=tool):
+                res = self.call(tool, args, read_only=True)
+                self.assertFalse(res["ok"])
+                self.assertEqual(res["error"]["status"], 403)
+                self.assertEqual(res["error"]["code"], "read_only")
+
+    def test_raea_sha256_mismatch_is_rejected_cleanly(self):
+        archive_bytes = _make_fake_raea_tar_gz("#!/bin/sh\necho raea 0.2.0\n")
+        release_json = json.dumps({
+            "tag_name": "v0.2.0",
+            "assets": [
+                {
+                    "name": "raea-0.2.0-linux-x86_64.tar.gz",
+                    "browser_download_url": "https://github.com/shinyobjectz/raea/releases/download/v0.2.0/raea-0.2.0-linux-x86_64.tar.gz",
+                },
+                {
+                    "name": "raea-0.2.0-linux-x86_64.tar.gz.sha256",
+                    "browser_download_url": "https://github.com/shinyobjectz/raea/releases/download/v0.2.0/raea-0.2.0-linux-x86_64.tar.gz.sha256",
+                },
+            ],
+        }).encode("utf-8")
+        wrong_sha = ("0" * 64 + "  raea-0.2.0-linux-x86_64.tar.gz\n").encode("utf-8")
+
+        def fake_http(req, timeout=120):
+            url = req.full_url
+            if url.endswith("/releases/latest"):
+                return _FakeHTTPResponse(release_json)
+            if url.endswith(".tar.gz.sha256"):
+                return _FakeHTTPResponse(wrong_sha)
+            if url.endswith(".tar.gz"):
+                return _FakeHTTPResponse(archive_bytes)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with patch.object(APP.bridges, "_http_open", side_effect=fake_http):
+            res = self.call("bridge_install", {"target": "raea", "accept_license": True})
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"]["status"], 422)
+        self.assertEqual(res["error"]["code"], "checksum_mismatch")
+        self.assertFalse((self.shared_dir / "raea").exists())
+
+    def test_raea_install_shared_reuse_live_run_and_remove(self):
+        self.create_project(template="gelatin_3d", project_id="raea-demo")
+        fake_raea_script = """#!/bin/sh
+set -e
+DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+if [ ! -f "$DIR/libraea_bundle.so" ]; then
+  echo "no libraea_bundle.so beside bin/raea" >&2
+  exit 2
+fi
+case "$1" in
+  --version)
+    echo "raea 0.2.0"
+    exit 0
+    ;;
+  check)
+    test -f "$2"
+    echo "raea check OK: $2"
+    exit 0
+    ;;
+  render)
+    INPUT="$2"
+    OUT="$4"
+    test -f "$INPUT"
+    printf 'FTYPMP4_FAKE_RENDER_%s' "$(basename "$INPUT")" > "$OUT"
+    echo "rendered $OUT"
+    exit 0
+    ;;
+  *)
+    echo "unknown arg: $1" >&2
+    exit 1
+    ;;
+esac
+"""
+        archive_bytes = _make_fake_raea_tar_gz(fake_raea_script, include_extra_files=True)
+        archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+        release_json = json.dumps({
+            "tag_name": "v0.2.0",
+            "assets": [
+                {
+                    "name": "raea-0.2.0-linux-x86_64.tar.gz",
+                    "browser_download_url": "https://github.com/shinyobjectz/raea/releases/download/v0.2.0/raea-0.2.0-linux-x86_64.tar.gz",
+                },
+                {
+                    "name": "raea-0.2.0-linux-x86_64.tar.gz.sha256",
+                    "browser_download_url": "https://github.com/shinyobjectz/raea/releases/download/v0.2.0/raea-0.2.0-linux-x86_64.tar.gz.sha256",
+                },
+            ],
+        }).encode("utf-8")
+        sha_bytes = f"{archive_sha}  raea-0.2.0-linux-x86_64.tar.gz\n".encode("utf-8")
+
+        def fake_http(req, timeout=120):
+            url = req.full_url
+            if url.endswith("/releases/latest"):
+                return _FakeHTTPResponse(release_json)
+            if url.endswith(".tar.gz.sha256"):
+                return _FakeHTTPResponse(sha_bytes)
+            if url.endswith(".tar.gz"):
+                return _FakeHTTPResponse(archive_bytes)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with patch.object(APP.bridges, "_http_open", side_effect=fake_http):
+            installed = self.call("bridge_install", {"target": "raea", "accept_license": True})
+        self.assertTrue(installed["ok"], installed)
+        self.assertTrue(installed["installed"])
+        self.assertFalse(installed["reused"])
+        self.assertTrue(installed["shared"])
+        self.assertEqual(installed["version"], "v0.2.0")
+        self.assertEqual(installed["sha256"], archive_sha)
+        self.assertTrue(installed["smoke_check"]["passed"])
+
+        # Verify bundle files: bin/raea (0o755), bin/libraea_bundle.so, share/ dotfiles & internal symlink.
+        bin_path = self.shared_dir / "raea" / "bin" / "raea"
+        so_path = self.shared_dir / "raea" / "bin" / "libraea_bundle.so"
+        bun_tag = self.shared_dir / "raea" / "share/raea/sdk/react/js/node_modules/bevy-react/.bun-tag-deadbeef"
+        internal_sym = self.shared_dir / "raea" / "share/raea/sdk/react/js/node_modules/.bin/bevy-cli"
+        self.assertTrue(bin_path.is_file())
+        self.assertEqual(stat.S_IMODE(bin_path.stat().st_mode) & 0o111, 0o111)
+        self.assertTrue(so_path.is_file())
+        self.assertTrue(bun_tag.is_file())
+        self.assertTrue(internal_sym.is_symlink())
+        self.assertTrue((self.shared_dir / "raea" / "install.json").is_file())
+
+        # bridge_status and runtime_status detect shared raea immediately.
+        with patch.object(APP.exports.shutil, "which", return_value=None):
+            bstat = self.call("bridge_status", read_only=True)
+            rstat = self.call("runtime_status", read_only=True)
+        for st in (bstat, rstat):
+            self.assertTrue(st["ok"], st)
+            self.assertTrue(st["bridges"]["raea"]["ready"])
+            self.assertTrue(st["bridges"]["raea"]["shared"])
+            self.assertEqual(st["bridges"]["raea"]["location"], "shared_runtime")
+            self.assertEqual(st["bridges"]["raea"]["version"], "v0.2.0")
+            self.assertEqual(st["bridges"]["raea"]["path"], str(bin_path))
+
+        # Second studio data_dir sharing the same _shared_runtimes reuses without HTTP download.
+        other_studio_data = Path(self.tmp.name) / "motion_studio_data"
+        other_studio_data.mkdir()
+        with patch.object(APP.bridges, "_http_open", side_effect=AssertionError("Should reuse without HTTP")):
+            reused = self.call(
+                "bridge_install",
+                {"target": "raea", "accept_license": True},
+                data_dir=str(other_studio_data),
+            )
+        self.assertTrue(reused["ok"], reused)
+        self.assertTrue(reused["reused"])
+        self.assertTrue(reused["shared"])
+        self.assertEqual(reused["path"], str(bin_path))
+
+        # Live bridge_run export_and_render + raea check.
+        run_res = self.call("bridge_run", {
+            "project_id": "raea-demo",
+            "target": "raea",
+            "action": "export_and_render",
+            "run_check": True,
+            "fps": 30,
+            "duration_frames": 60,
+        })
+        self.assertTrue(run_res["ok"], run_res)
+        self.assertTrue(run_res["success"], run_res)
+        self.assertEqual(run_res["returncode"], 0)
+        self.assertTrue(run_res["output_exists"])
+        self.assertGreater(run_res["output_size_bytes"], 0)
+        self.assertEqual(len(run_res["output_sha256"]), 64)
+        self.assertEqual(run_res["check_result"]["returncode"], 0)
+        self.assertIn("raea check OK", run_res["check_result"]["stdout"])
+        edit_tsx = Path(run_res["entry_path"]).read_text(encoding="utf-8")
+        self.assertIn('from "raea"', edit_tsx)
+        self.assertIn("registerRoot", edit_tsx)
+        self.assertIn("Valkyrie Hyper-Racer", edit_tsx)
+
+        # Remove shared raea and verify bridge_status flips back to ready=False.
+        removed = self.call("bridge_remove", {"target": "raea"})
+        self.assertTrue(removed["ok"], removed)
+        self.assertTrue(removed["removed"])
+        self.assertTrue(removed["shared"])
+        with patch.object(APP.exports.shutil, "which", return_value=None):
+            after = self.call("bridge_status", read_only=True)
+        self.assertFalse(after["bridges"]["raea"]["ready"])
+
+    def test_raea_unsafe_tar_archives_rejected(self):
+        # 1. Escaping symlink
+        bad_sym_buf = io.BytesIO()
+        with tarfile.open(fileobj=bad_sym_buf, mode="w:gz") as tf:
+            s = tarfile.TarInfo("raea/share/escape")
+            s.type = tarfile.SYMTYPE
+            s.linkname = "../../../../etc/passwd"
+            tf.addfile(s)
+        # 2. Sensitive dotfile (.ssh)
+        bad_ssh_buf = io.BytesIO()
+        with tarfile.open(fileobj=bad_ssh_buf, mode="w:gz") as tf:
+            f = tarfile.TarInfo("raea/.ssh/id_rsa")
+            f.size = 4
+            tf.addfile(f, io.BytesIO(b"nope"))
+
+        for label, payload in (("symlink_escape", bad_sym_buf.getvalue()), ("sensitive_ssh", bad_ssh_buf.getvalue())):
+            with self.subTest(case=label):
+                archive_path = Path(self.tmp.name) / f"{label}.tar.gz"
+                archive_path.write_bytes(payload)
+                extract_dir = Path(self.tmp.name) / f"extract_{label}"
+                extract_dir.mkdir()
+                with self.assertRaises(APP.storage.StudioError) as ctx:
+                    APP.bridges._safe_extract_raea_tar_gz(archive_path, extract_dir)
+                self.assertEqual(ctx.exception.info["code"], "unsafe_archive")
+
+    def test_godot_install_sha512_verify_live_run_and_remove(self):
+        self.create_project(template="threejs_3d", project_id="godot-demo")
+        fake_godot_script = """#!/bin/sh
+set -e
+if [ "$1" = "--version" ]; then
+  echo "4.8.stable.official.abcdef123"
+  exit 0
+fi
+if [ "$1" = "--headless" ] && [ "$2" = "--path" ]; then
+  PROJ="$3"
+  test -f "$PROJ/project.godot"
+  test -f "$PROJ/main.tscn"
+  test -f "$PROJ/main.gd"
+  echo "Godot Engine v4.8.stable - Headless OK"
+  echo "Scene loaded: Main"
+  exit 0
+fi
+echo "Unexpected args: $*" >&2
+exit 1
+"""
+        zip_bytes = _make_fake_godot_zip(fake_godot_script)
+        zip_sha512 = hashlib.sha512(zip_bytes).hexdigest()
+        release_json = json.dumps({
+            "tag_name": "4.8-stable",
+            "assets": [
+                {
+                    "name": "Godot_v4.8-stable_mono_linux_x86_64.zip",
+                    "browser_download_url": "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_mono_linux_x86_64.zip",
+                },
+                {
+                    "name": "Godot_v4.8-stable_linux.x86_64.zip",
+                    "browser_download_url": "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip",
+                },
+                {
+                    "name": "SHA512-SUMS.txt",
+                    "browser_download_url": "https://github.com/godotengine/godot/releases/download/4.8-stable/SHA512-SUMS.txt",
+                },
+            ],
+        }).encode("utf-8")
+        sums_bytes = (
+            f"{'f' * 128}  Godot_v4.8-stable_win64.exe.zip\n"
+            f"{zip_sha512}  Godot_v4.8-stable_linux.x86_64.zip\n"
+        ).encode("utf-8")
+
+        def fake_http(req, timeout=120):
+            url = req.full_url
+            if url.endswith("/releases/latest"):
+                return _FakeHTTPResponse(release_json)
+            if url.endswith("SHA512-SUMS.txt"):
+                return _FakeHTTPResponse(sums_bytes)
+            if url.endswith("Godot_v4.8-stable_linux.x86_64.zip"):
+                return _FakeHTTPResponse(zip_bytes)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        # Verify mismatched SHA512 fails cleanly first.
+        bad_sums = f"{'a' * 128}  Godot_v4.8-stable_linux.x86_64.zip\n".encode("utf-8")
+        with patch.object(
+            APP.bridges,
+            "_http_open",
+            side_effect=lambda req, timeout=120: _FakeHTTPResponse(
+                release_json if req.full_url.endswith("/releases/latest")
+                else (bad_sums if req.full_url.endswith("SHA512-SUMS.txt") else zip_bytes)
+            ),
+        ):
+            bad_res = self.call("bridge_install", {"target": "godot", "accept_license": True})
+        self.assertFalse(bad_res["ok"])
+        self.assertEqual(bad_res["error"]["code"], "checksum_mismatch")
+
+        # Now install with valid SHA512-SUMS.txt.
+        with patch.object(APP.bridges, "_http_open", side_effect=fake_http):
+            installed = self.call("bridge_install", {"target": "godot", "accept_license": True})
+        self.assertTrue(installed["ok"], installed)
+        self.assertTrue(installed["installed"])
+        self.assertFalse(installed["shared"])
+        self.assertEqual(installed["version"], "4.8-stable")
+        godot_bin = self.data_dir / "runtime" / "godot" / "bin" / "godot4"
+        self.assertTrue(godot_bin.is_file())
+        self.assertTrue((self.data_dir / "runtime" / "godot" / "install.json").is_file())
+
+        with patch.object(APP.exports.shutil, "which", return_value=None):
+            status = self.call("bridge_status", read_only=True)
+        self.assertTrue(status["bridges"]["godot"]["ready"])
+        self.assertEqual(status["bridges"]["godot"]["location"], "app_runtime")
+        self.assertEqual(status["bridges"]["godot"]["version"], "4.8-stable")
+
+        # Live bridge_run export_and_verify.
+        run_res = self.call("bridge_run", {
+            "project_id": "godot-demo",
+            "target": "godot",
+            "action": "export_and_verify",
+        })
+        self.assertTrue(run_res["ok"], run_res)
+        self.assertTrue(run_res["success"], run_res)
+        self.assertEqual(run_res["returncode"], 0)
+        self.assertIn("Headless OK", run_res["stdout"])
+        export_dir = Path(run_res["workspace_dir"])
+        self.assertTrue((export_dir / "project.godot").is_file())
+        self.assertTrue((export_dir / "main.tscn").is_file())
+        self.assertTrue((export_dir / "main.gd").is_file())
+
+        # Remove Godot and verify status flips back to ready=False.
+        removed = self.call("bridge_remove", {"target": "godot"})
+        self.assertTrue(removed["ok"])
+        self.assertTrue(removed["removed"])
+        with patch.object(APP.exports.shutil, "which", return_value=None):
+            after = self.call("bridge_status", read_only=True)
+        self.assertFalse(after["bridges"]["godot"]["ready"])
+
+    def test_js_packs_install_detect_and_remove(self):
+        recorded_calls = []
+
+        def fake_subprocess_run(cmd, cwd=None, env=None, capture_output=True, text=True, timeout=60, check=False):
+            recorded_calls.append((cmd, env))
+            self.assertEqual(cmd[1], "install")
+            self.assertIn("--prefix", cmd)
+            self.assertIn("--cache", cmd)
+            self.assertIn("--no-audit", cmd)
+            self.assertIn("--no-fund", cmd)
+            prefix = Path(cmd[cmd.index("--prefix") + 1])
+            cache = cmd[cmd.index("--cache") + 1]
+            self.assertFalse(cache.lower().startswith(("/mnt/c", "c:")))
+            self.assertFalse(env["TMPDIR"].lower().startswith(("/mnt/c", "c:")))
+            pkgs = cmd[cmd.index("--no-fund") + 1:]
+            for pkg in pkgs:
+                pkg_dir = prefix / "node_modules" / pkg
+                pkg_dir.mkdir(parents=True, exist_ok=True)
+                (pkg_dir / "package.json").write_text(
+                    json.dumps({"name": pkg, "version": "1.2.3"}), encoding="utf-8"
+                )
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"added {len(pkgs)} packages\n", stderr="")
+
+        with patch.object(APP.exports.shutil, "which", side_effect=lambda name: "/usr/bin/npm" if name == "npm" else None), \
+             patch.object(APP.bridges.subprocess, "run", side_effect=fake_subprocess_run):
+            res_one = self.call("bridge_install", {
+                "target": "js_pack", "package_name": "rapier", "accept_license": True,
+            })
+            self.assertTrue(res_one["ok"], res_one)
+            self.assertTrue(res_one["installed"])
+            self.assertTrue(res_one["packs"]["rapier"]["ready"])
+            self.assertEqual(res_one["packs"]["rapier"]["package"], "@dimforge/rapier3d-compat")
+
+            res_all = self.call("bridge_install", {
+                "target": "js_pack", "package_name": "all", "accept_license": True,
+            })
+            self.assertTrue(res_all["ok"], res_all)
+            self.assertTrue(res_all["installed"])
+
+        self.assertEqual(len(recorded_calls), 2)
+        status = self.call("bridge_status", read_only=True)
+        for pack in ("three", "playcanvas", "phaser", "rapier", "gelatin", "rigby2d"):
+            self.assertTrue(status["packs"][pack]["ready"], pack)
+            self.assertEqual(status["packs"][pack]["version"], "1.2.3")
+            self.assertEqual(status["packs"][pack]["location"], "app_runtime")
+
+        # Remove single scoped pack
+        rem_one = self.call("bridge_remove", {"target": "js_pack", "package_name": "rapier"})
+        self.assertTrue(rem_one["ok"])
+        self.assertTrue(rem_one["removed"])
+        mid_status = self.call("bridge_status", read_only=True)
+        self.assertFalse(mid_status["packs"]["rapier"]["ready"])
+        self.assertTrue(mid_status["packs"]["three"]["ready"])
+
+        # Remove all packs
+        rem_all = self.call("bridge_remove", {"target": "js_pack", "package_name": "all"})
+        self.assertTrue(rem_all["ok"])
+        self.assertTrue(rem_all["removed"])
+        final_status = self.call("bridge_status", read_only=True)
+        for pack in ("three", "playcanvas", "phaser", "rapier", "gelatin", "rigby2d"):
+            self.assertFalse(final_status["packs"][pack]["ready"], pack)
+
+    def test_bridge_run_requires_installed_runtime(self):
+        self.create_project()
+        with patch.object(APP.exports.shutil, "which", return_value=None):
+            for target in ("raea", "godot"):
+                with self.subTest(target=target):
+                    res = self.call("bridge_run", {"project_id": "test-game", "target": target})
+                    self.assertFalse(res["ok"])
+                    self.assertEqual(res["error"]["status"], 412)
+                    self.assertEqual(res["error"]["code"], "runtime_not_installed")
+
     def test_response_budget_and_warning_free_connections(self):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always", ResourceWarning)
             self.create_project()
             for result in (self.call("project_list"), self.call("project_get", {"project_id": "test-game"}),
-                           self.call("runtime_status")):
+                           self.call("runtime_status"), self.call("bridge_status")):
                 self.assertLess(len(json.dumps(result, ensure_ascii=True).encode()), APP.RESPONSE_BYTES)
         self.assertEqual([item for item in seen if issubclass(item.category, ResourceWarning)], [])
 

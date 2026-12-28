@@ -2,8 +2,8 @@
   "schema_version": 1,
   "app_id": "rocko-game-studio",
   "name": "Rocko Game Studio",
-  "description": "Co-driven 2D and 3D game workbench with playable portable Canvas exports.",
-  "version": "0.2.2",
+  "description": "Co-driven 2D and 3D game workbench with portable Canvas exports and 1-click install/live run bridges for Raea, Godot 4, and JS engine packs.",
+  "version": "0.3.0",
   "tier": 2,
   "isolate_from_shared": true,
   "uses_rocko_components": [],
@@ -17,12 +17,13 @@
     "data.read",
     "data.write",
     "workspace.read",
-    "workspace.write"
+    "workspace.write",
+    "network"
   ],
   "resources": {
     "gpu": false,
     "min_vram_mb": 0,
-    "max_timeout_seconds": 60
+    "max_timeout_seconds": 1800
   },
   "ui": {
     "entrypoint": "ui/index.html"
@@ -1603,12 +1604,173 @@
             "type": "object",
             "additionalProperties": true,
             "properties": {}
+          },
+          "shared_runtimes_dir": {
+            "type": "string"
+          },
+          "app_runtime_dir": {
+            "type": "string"
           }
         },
         "additionalProperties": false,
         "required": [
           "ok"
         ]
+      }
+    },
+    {
+      "name": "bridge_install",
+      "description": "Install optional local runtimes (raea into shared runtimes with FSL-1.1-ALv2 acceptance and SHA-256 check, godot 4 into app runtime, or JS engine packs via npm).",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "data.write",
+        "network"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "enum": ["raea", "godot", "js_pack", "three", "playcanvas", "phaser", "rapier", "gelatin", "rigby2d"]
+          },
+          "package_name": {
+            "type": "string",
+            "enum": ["three", "playcanvas", "phaser", "rapier", "gelatin", "rigby2d", "all"]
+          },
+          "accept_license": {
+            "type": "boolean"
+          },
+          "force": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": ["target"]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "error": { "type": "object", "additionalProperties": true, "properties": {} },
+          "target": { "type": "string" },
+          "package_name": { "type": "string" },
+          "installed": { "type": "boolean" },
+          "reused": { "type": "boolean" },
+          "shared": { "type": "boolean" },
+          "version": { "type": "string" },
+          "license": { "type": "string" },
+          "repo": { "type": "string" },
+          "path": { "type": "string" },
+          "install_dir": { "type": "string" },
+          "receipt_path": { "type": "string" },
+          "sha256": { "type": "string" },
+          "smoke_check": { "type": "object", "additionalProperties": true, "properties": {} },
+          "packages": { "type": "array" },
+          "packs": { "type": "object", "additionalProperties": true, "properties": {} },
+          "returncode": { "type": "integer" },
+          "stdout": { "type": "string" },
+          "stderr": { "type": "string" }
+        },
+        "additionalProperties": false,
+        "required": ["ok"]
+      }
+    },
+    {
+      "name": "bridge_remove",
+      "description": "Remove an installed optional runtime (raea from shared runtimes, godot from app runtime, or JS engine packs).",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "data.write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "enum": ["raea", "godot", "js_pack", "three", "playcanvas", "phaser", "rapier", "gelatin", "rigby2d"]
+          },
+          "package_name": {
+            "type": "string",
+            "enum": ["three", "playcanvas", "phaser", "rapier", "gelatin", "rigby2d", "all"]
+          }
+        },
+        "additionalProperties": false,
+        "required": ["target"]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "error": { "type": "object", "additionalProperties": true, "properties": {} },
+          "target": { "type": "string" },
+          "package_name": { "type": "string" },
+          "removed": { "type": "boolean" },
+          "already_absent": { "type": "boolean" },
+          "shared": { "type": "boolean" },
+          "path": { "type": "string" },
+          "packs": { "type": "object", "additionalProperties": true, "properties": {} }
+        },
+        "additionalProperties": false,
+        "required": ["ok"]
+      }
+    },
+    {
+      "name": "bridge_run",
+      "description": "Export a project workspace and run an installed engine live (raea render/check or godot4 headless verify), returning real outputs and logs.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "data.write",
+        "workspace.read",
+        "workspace.write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": { "type": "string" },
+          "target": { "type": "string", "enum": ["raea", "godot"] },
+          "action": { "type": "string", "enum": ["export_and_render", "check", "export_and_verify"] },
+          "expected_revision": { "type": "integer" },
+          "output_dir": { "type": "string" },
+          "output_file": { "type": "string" },
+          "fps": { "type": "integer", "minimum": 1, "maximum": 120 },
+          "duration_frames": { "type": "integer", "minimum": 1, "maximum": 3600 },
+          "run_check": { "type": "boolean" }
+        },
+        "additionalProperties": false,
+        "required": ["project_id", "target"]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "error": { "type": "object", "additionalProperties": true, "properties": {} },
+          "project_id": { "type": "string" },
+          "revision": { "type": "integer" },
+          "target": { "type": "string" },
+          "action": { "type": "string" },
+          "success": { "type": "boolean" },
+          "returncode": { "type": "integer" },
+          "command": { "type": "array" },
+          "binary_path": { "type": "string" },
+          "workspace_dir": { "type": "string" },
+          "entry_path": { "type": "string" },
+          "output_path": { "type": "string" },
+          "output_exists": { "type": "boolean" },
+          "output_size_bytes": { "type": "integer" },
+          "output_sha256": { "type": "string" },
+          "files": { "type": "array" },
+          "stdout": { "type": "string" },
+          "stderr": { "type": "string" },
+          "check_result": { "type": "object", "additionalProperties": true, "properties": {} }
+        },
+        "additionalProperties": false,
+        "required": ["ok"]
       }
     },
     {
@@ -1986,6 +2148,12 @@
           "db_path": {
             "type": "string"
           },
+          "shared_runtimes_dir": {
+            "type": "string"
+          },
+          "app_runtime_dir": {
+            "type": "string"
+          },
           "templates": {
             "type": "array"
           },
@@ -1993,6 +2161,11 @@
             "type": "array"
           },
           "bridges": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {}
+          },
+          "packs": {
             "type": "object",
             "additionalProperties": true,
             "properties": {}

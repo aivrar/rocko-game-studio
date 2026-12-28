@@ -4,6 +4,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import stat
 from contextlib import ExitStack, contextmanager
@@ -70,8 +71,88 @@ def contained_path(value, base=None, *, roots=None):
     return path
 
 
+def is_c_drive_path(value):
+    if not isinstance(value, str):
+        return False
+    normalized = value.strip()
+    if re.match(r"^(?:\\\\\?\\)?[cC]:", normalized):
+        return True
+    slashed = normalized.replace("\\", "/")
+    return bool(re.match(r"^/+mnt/+[cC](?:/|$)", slashed))
+
+
+def assert_no_symlinks(path):
+    """Verify no existing component of path (or its ancestors) is a symlink."""
+    for candidate in reversed((path, *path.parents)):
+        try:
+            info = os.lstat(candidate)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode):
+            raise invalid("Symlinks are not permitted in runtime paths.")
+
+
+def validate_runtime_dir(raw_value, *, allow_hidden_leaf=False):
+    """Validate a portable runtime directory off C:, rejecting traversal and symlinks."""
+    if raw_value is None:
+        raise invalid("A nonempty, bounded runtime path is required.")
+    value = os.fspath(raw_value)
+    if not isinstance(value, str) or not value.strip() or len(value) > 1000:
+        raise invalid("A nonempty, bounded runtime path is required.")
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise invalid("Runtime path contains a control character.")
+    if is_c_drive_path(value):
+        raise invalid("C: drive paths (/mnt/c, C:\\) are prohibited for runtime storage.")
+    raw_segments = [seg for seg in re.split(r"[/\\]", value) if seg]
+    if ".." in raw_segments:
+        raise invalid("Path traversal ('..') is prohibited in runtime paths.")
+    drive_match = re.match(r"^([d-zD-Z]):[/\\](.*)$", value)
+    if drive_match:
+        letter = drive_match.group(1).lower()
+        rest = drive_match.group(2).replace("\\", "/")
+        value = f"/mnt/{letter}/{rest}" if rest else f"/mnt/{letter}"
+    if ":" in value or "\\" in value or value.startswith("//"):
+        raise invalid("Use a Linux path or an absolute non-C: drive path.")
+    path = Path(value)
+    if not path.is_absolute():
+        raise invalid("Runtime path must be absolute.")
+    parts = path.parts
+    for idx, part in enumerate(parts):
+        if part in ("/", ""):
+            continue
+        is_leaf = idx == len(parts) - 1
+        lowered = Path(part.casefold())
+        if part == ".." or (part.startswith(".") and not (allow_hidden_leaf and is_leaf)):
+            raise invalid("Runtime path contains a restricted component.")
+        if lowered.stem in PRIVATE_NAMES or lowered.suffix in PRIVATE_SUFFIXES:
+            raise invalid("Runtime path contains a restricted component.")
+    assert_no_symlinks(path)
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISDIR(info.st_mode):
+            raise invalid("Runtime path exists and is not a directory.")
+    return path
+
+
+def shared_runtimes_dir(data_dir):
+    """Derive portable shared runtimes dir for cross-studio reuse (off C:)."""
+    env_dir = os.environ.get("ROCKO_SHARED_RUNTIMES_DIR")
+    if env_dir is not None and env_dir != "":
+        return validate_runtime_dir(env_dir)
+    base_data = validate_runtime_dir(data_dir)
+    return validate_runtime_dir(base_data.parent.parent / "_shared_runtimes")
+
+
+def app_runtime_dir(data_dir):
+    base_data = validate_runtime_dir(data_dir)
+    return validate_runtime_dir(base_data / "runtime")
+
+
 @contextmanager
-def directory(path, *, create=False):
+def directory(path, *, create=False, mode=0o700):
     """Walk from the filesystem root without following links, even during writes."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open("/", flags)
@@ -79,7 +160,7 @@ def directory(path, *, create=False):
         for name in path.parts[1:]:
             if create:
                 try:
-                    os.mkdir(name, mode=0o700, dir_fd=fd)
+                    os.mkdir(name, mode=mode, dir_fd=fd)
                 except FileExistsError:
                     pass
             try:

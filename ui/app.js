@@ -1,6 +1,6 @@
 /**
  * Rocko Game Studio — Workbench UI Controller
- * Wires all 14 backend tools over rocko-app-bridge v1 and drives the interactive
+ * Wires all 17 backend tools over rocko-app-bridge v1 and drives the interactive
  * offline 2D/3D Canvas runtime with zero external URLs and strict DOM safety.
  */
 
@@ -269,7 +269,10 @@ function normalizeProject(raw, topResponse = {}) {
   } else if (src.mode === '2d' || src.engine_mode === '2d') {
     engineMode = '2d';
   } else {
-    engineMode = template === 'threejs_3d' || template === 'playcanvas_3d' ? '3d' : '2d';
+    engineMode =
+      template === 'threejs_3d' || template === 'playcanvas_3d' || template === 'gelatin_3d'
+        ? '3d'
+        : '2d';
   }
   const genre = String(src.genre || mapGameplayToGenre(src.gameplay, engineMode));
 
@@ -356,6 +359,7 @@ const state = {
   selectedScriptName: 'explorer_3d.js',
   lastSfxPreset: 'coin',
   bridgeStatus: null,
+  bridgeBusy: new Set(),
   runtimeStatus: null,
   sessionState: { actor: 'human', active_scene: 'neon_canyon_3d' },
   logs: [],
@@ -393,6 +397,10 @@ const dom = {
   newProjectTemplate: document.getElementById('new-project-template'),
 
   btnProbeBridges: document.getElementById('btn-probe-bridges'),
+  bridgeSharedPath: document.getElementById('bridge-shared-path'),
+  bridgeAcceptLicense: document.getElementById('bridge-accept-license'),
+  btnPacksInstallAll: document.getElementById('btn-packs-install-all'),
+  btnPacksRemoveAll: document.getElementById('btn-packs-remove-all'),
   bridgeEnginesList: document.getElementById('bridge-engines-list'),
   bridgePacksList: document.getElementById('bridge-packs-list'),
   bridgeSyncForm: document.getElementById('bridge-sync-form'),
@@ -585,11 +593,11 @@ const bridge = connect(APP_ID, {
   },
 });
 
-async function callTool(tool, toolArguments = {}) {
+async function callTool(tool, toolArguments = {}, options = {}) {
   if (!state.hostConnected || !bridge.isReady()) {
     return { _standalone: true };
   }
-  return bridge.invoke(tool, toolArguments);
+  return bridge.invoke(tool, toolArguments, options);
 }
 
 async function bootstrapFromHost() {
@@ -1069,25 +1077,48 @@ async function runPreflight() {
 
 async function probeExternalBridges(silent = false) {
   const fallback = {
-    engines: [
-      { id: 'godot', name: 'Godot 4 + godot-ai MCP', available: false, detail: 'Optional local install (read-only probe)' },
-      { id: 'material_maker', name: 'Material Maker', available: false, detail: 'Optional procedural PBR texture tool' },
-      { id: 'unity_mcp', name: 'Unity MCP', available: false, detail: 'Optional local Unity Editor bridge' },
-      { id: 'unreal_mcp', name: 'Unreal EngineWire MCP', available: false, detail: 'Optional local Unreal Engine bridge' },
-    ],
-    packs: [
-      { id: 'phaser', available: false },
-      { id: 'three', available: false },
-      { id: 'playcanvas', available: false },
-      { id: 'rapier', available: false },
-      { id: 'rigby2d', available: false },
-    ],
+    shared_runtimes_dir: '_shared_runtimes (host path)',
+    bridges: {
+      raea: {
+        ready: false,
+        command: null,
+        path: null,
+        version: null,
+        shared: false,
+        source: 'shinyobjectz/raea',
+        license: 'FSL-1.1-ALv2 (converts to Apache-2.0 after 2 years) — user-installed external React/TS + Rust/Bevy GPU runtime',
+        license_id: 'FSL-1.1-ALv2',
+        installable: true,
+      },
+      godot: {
+        ready: false,
+        command: null,
+        path: null,
+        version: null,
+        source: 'godotengine/godot',
+        license: 'MIT — Godot Engine 4 (godotengine/godot)',
+        license_id: 'MIT',
+        mcp_ready: false,
+        installable: true,
+      },
+      material_maker: { ready: false, detail: 'Optional procedural PBR texture tool', installable: false },
+      unity_mcp: { ready: false, detail: 'Optional local Unity Editor bridge', installable: false },
+      unreal_mcp: { ready: false, detail: 'Optional local Unreal Engine bridge', installable: false },
+    },
+    packs: {
+      three: { ready: false, npm_package: 'three', license: 'MIT', installable: true },
+      playcanvas: { ready: false, npm_package: 'playcanvas', license: 'MIT', installable: true },
+      phaser: { ready: false, npm_package: 'phaser', license: 'MIT', installable: true },
+      rapier: { ready: false, npm_package: '@dimforge/rapier3d-compat', license: 'Apache-2.0', installable: true },
+      gelatin: { ready: false, npm_package: 'gelatin', license: 'MIT', installable: true },
+      rigby2d: { ready: false, npm_package: 'rigby2d', license: 'MIT', installable: true },
+    },
   };
 
   if (!state.hostConnected) {
     state.bridgeStatus = fallback;
     renderBridgeCards();
-    if (!silent) addLog('Rendered offline engine bridge readiness defaults (zero downloads).', 'info');
+    if (!silent) addLog('Rendered offline engine bridge readiness defaults.', 'info');
     return;
   }
 
@@ -1102,6 +1133,128 @@ async function probeExternalBridges(silent = false) {
     state.bridgeStatus = fallback;
     renderBridgeCards();
     if (!silent) addLog(`bridge_status failed: ${err.message}`, 'warn');
+  }
+}
+
+async function installBridgeTarget(target, packageName = null) {
+  const busyKey = packageName ? `js_pack:${packageName}` : target;
+  const label = packageName ? `JS pack (${packageName})` : target;
+  if (!state.hostConnected) {
+    addLog(`Cannot install ${label} in standalone preview. Connect to Agent Rocko host.`, 'warn');
+    return;
+  }
+  const acceptLicense = Boolean(dom.bridgeAcceptLicense?.checked);
+  if (target === 'raea' && !acceptLicense) {
+    addLog('Check the license confirmation box to accept FSL-1.1-ALv2 before installing Raea.', 'warn');
+  }
+  const args = { target, accept_license: acceptLicense };
+  if (packageName) args.package_name = packageName;
+
+  state.bridgeBusy.add(busyKey);
+  renderBridgeCards();
+  addLog(`Installing ${label} via bridge_install...`, 'info');
+  try {
+    const res = await callTool('bridge_install', args, { timeoutMs: 600000 });
+    if (res && !res._standalone) {
+      const statusMsg = res.reused
+        ? `Reused existing ${label} (${res.version || 'ready'}) at ${res.path || res.install_dir}.`
+        : `Installed ${label} (${res.version || 'ready'}) -> ${res.path || res.install_dir}.`;
+      addLog(statusMsg, 'ok');
+      await probeExternalBridges(true);
+      openModal(
+        `Installed — ${label}`,
+        [el('pre', { className: 'code-block', textContent: JSON.stringify(res, null, 2) })],
+        [el('button', { className: 'btn btn-primary', type: 'button', textContent: 'Close', onClick: closeModal })]
+      );
+    }
+  } catch (err) {
+    addLog(`bridge_install (${label}) failed: ${err.message}`, 'err');
+    const details = err?.details ? `\n\n${JSON.stringify(err.details, null, 2)}` : '';
+    openModal(
+      `Install Failed — ${label}`,
+      [
+        el('p', {
+          className: 'pane-hint',
+          textContent:
+            err?.code === 'license_required'
+              ? 'Check the third-party license confirmation checkbox in the Bridges panel before installing.'
+              : 'Review the error details below.',
+        }),
+        el('pre', { className: 'code-block', textContent: `${err.message}${details}` }),
+      ],
+      [el('button', { className: 'btn btn-primary', type: 'button', textContent: 'Close', onClick: closeModal })]
+    );
+  } finally {
+    state.bridgeBusy.delete(busyKey);
+    renderBridgeCards();
+  }
+}
+
+async function removeBridgeTarget(target, packageName = null) {
+  const busyKey = packageName ? `js_pack:${packageName}` : target;
+  const label = packageName ? `JS pack (${packageName})` : target;
+  if (!state.hostConnected) {
+    addLog(`Cannot remove ${label} in standalone preview. Connect to Agent Rocko host.`, 'warn');
+    return;
+  }
+  const args = { target };
+  if (packageName) args.package_name = packageName;
+
+  state.bridgeBusy.add(busyKey);
+  renderBridgeCards();
+  addLog(`Removing ${label} via bridge_remove...`, 'info');
+  try {
+    const res = await callTool('bridge_remove', args, { timeoutMs: 120000 });
+    if (res && !res._standalone) {
+      addLog(res.removed ? `Removed ${label} (${res.path}).` : `${label} was already absent.`, 'ok');
+      await probeExternalBridges(true);
+    }
+  } catch (err) {
+    addLog(`bridge_remove (${label}) failed: ${err.message}`, 'err');
+  } finally {
+    state.bridgeBusy.delete(busyKey);
+    renderBridgeCards();
+  }
+}
+
+async function runBridgeTarget(target, action) {
+  const proj = state.activeProject;
+  if (!state.hostConnected || !proj || proj.isLocalOnly) {
+    addLog(`Create or open a host-saved project before running ${target} live.`, 'warn');
+    return;
+  }
+  const busyKey = `run:${target}`;
+  state.bridgeBusy.add(busyKey);
+  renderBridgeCards();
+  addLog(`Running ${target} (${action}) for "${proj.name}"...`, 'info');
+  try {
+    const args = { project_id: proj.project_id, target, action };
+    if (target === 'raea' && action === 'export_and_render') {
+      args.run_check = true;
+    }
+    const res = await callTool('bridge_run', args, { timeoutMs: 300000 });
+    if (res && !res._standalone) {
+      const okFlag = Boolean(res.success);
+      addLog(
+        `bridge_run ${target}/${action} exited ${res.returncode} (${okFlag ? 'PASS' : 'FAIL'}).`,
+        okFlag ? 'ok' : 'warn'
+      );
+      openModal(
+        `Live Run Result — ${target.toUpperCase()} (${action})`,
+        [el('pre', { className: 'code-block', textContent: JSON.stringify(res, null, 2) })],
+        [el('button', { className: 'btn btn-primary', type: 'button', textContent: 'Close', onClick: closeModal })]
+      );
+    }
+  } catch (err) {
+    addLog(`bridge_run (${target}) failed: ${err.message}`, 'err');
+    openModal(
+      `Live Run Error — ${target.toUpperCase()}`,
+      [el('pre', { className: 'code-block', textContent: err.message })],
+      [el('button', { className: 'btn btn-primary', type: 'button', textContent: 'Close', onClick: closeModal })]
+    );
+  } finally {
+    state.bridgeBusy.delete(busyKey);
+    renderBridgeCards();
   }
 }
 
@@ -1464,79 +1617,132 @@ function renderTemplateGallery() {
 
 function renderBridgeCards() {
   const data = state.bridgeStatus || {};
+  if (dom.bridgeSharedPath) {
+    const sharedText = data.shared_runtimes_dir || '_shared_runtimes';
+    dom.bridgeSharedPath.textContent = `Shared: ${sharedText}`;
+    dom.bridgeSharedPath.title = sharedText;
+  }
+
   const labelMap = {
-    godot: 'Godot 4 + godot-ai MCP',
+    raea: 'Raea (Shared Runtime · FSL-1.1-ALv2)',
+    godot: 'Godot 4 (MIT · Headless Verify)',
     material_maker: 'Material Maker',
     unity_mcp: 'Unity MCP',
     unreal_mcp: 'Unreal EngineWire MCP',
   };
-  const defaultEngines = [
-    { id: 'godot', name: labelMap.godot, available: false, detail: 'Read-only probe' },
-    { id: 'material_maker', name: labelMap.material_maker, available: false, detail: 'Procedural PBR material tool' },
-    { id: 'unity_mcp', name: labelMap.unity_mcp, available: false, detail: 'External Unity bridge' },
-    { id: 'unreal_mcp', name: labelMap.unreal_mcp, available: false, detail: 'External Unreal bridge' },
-  ];
+  const bridgeMap = data.bridges && typeof data.bridges === 'object' ? data.bridges : {};
+  const orderedIds = ['raea', 'godot', 'material_maker', 'unity_mcp', 'unreal_mcp'];
 
-  const engineSource = data.bridges || data.engines;
-  let engines = defaultEngines;
-  if (Array.isArray(engineSource)) {
-    engines = engineSource;
-  } else if (engineSource && typeof engineSource === 'object') {
-    engines = Object.entries(engineSource).map(([id, v]) => {
-      const ready = Boolean(v?.ready || v?.available || v?.installed);
-      const parts = [];
-      if (v?.command) parts.push(`cmd: ${v.command}`);
-      if (v?.mcp_command) parts.push(`mcp: ${v.mcp_command}`);
-      else if (id === 'godot' && v?.mcp_ready === false) parts.push('mcp: not found');
-      const detail =
-        parts.length > 0
-          ? parts.join(' • ')
-          : (v?.path || v?.version || v?.detail || (ready ? 'Detected locally' : 'Not installed (optional)'));
-      return {
-        id,
-        name: v?.name || labelMap[id] || id,
-        available: ready,
-        detail,
-      };
-    });
-  }
+  const cards = orderedIds.map((id) => {
+    const v = bridgeMap[id] || {};
+    const ready = Boolean(v.ready || v.available || v.installed);
+    const installable = id === 'raea' || id === 'godot';
+    const parts = [];
+    if (v.version) parts.push(`v${String(v.version).replace(/^v/i, '')}`);
+    if (v.location) parts.push(String(v.location));
+    if (v.path) parts.push(String(v.path));
+    else if (v.command) parts.push(`cmd: ${v.command}`);
+    if (id === 'godot') parts.push(v.mcp_command ? `mcp: ${v.mcp_command}` : 'mcp: optional');
+    if (parts.length === 0) {
+      parts.push(v.license_id ? `Not installed (${v.license_id})` : 'Not installed (optional)');
+    }
 
-  const cards = engines.map((eng) =>
-    el('div', { className: 'bridge-card' }, [
+    const busyInstall = state.bridgeBusy.has(id);
+    const busyRun = state.bridgeBusy.has(`run:${id}`);
+    const anyBusy = busyInstall || busyRun;
+
+    const actions = [];
+    if (installable) {
+      actions.push(
+        el('button', {
+          type: 'button',
+          className: 'btn btn-xs btn-primary',
+          disabled: anyBusy,
+          textContent: busyInstall ? 'Working...' : (ready ? 'Re-Verify / Install' : 'Install'),
+          onClick: () => installBridgeTarget(id),
+        })
+      );
+      actions.push(
+        el('button', {
+          type: 'button',
+          className: 'btn btn-xs btn-accent',
+          disabled: anyBusy || !ready,
+          textContent: busyRun ? 'Running...' : (id === 'raea' ? 'Run Render' : 'Run Verify'),
+          onClick: () => runBridgeTarget(id, id === 'raea' ? 'export_and_render' : 'export_and_verify'),
+        })
+      );
+      actions.push(
+        el('button', {
+          type: 'button',
+          className: 'btn btn-xs btn-danger',
+          disabled: anyBusy || !ready,
+          textContent: 'Remove',
+          onClick: () => removeBridgeTarget(id),
+        })
+      );
+    }
+
+    return el('div', { className: 'bridge-card' }, [
       el('div', { className: 'bridge-card-head' }, [
-        el('span', { className: 'bridge-name', textContent: eng.name || eng.id }),
+        el('span', { className: 'bridge-name', textContent: labelMap[id] || id }),
         el('span', {
-          className: `status-pill ${eng.available ? 'status-online' : 'status-neutral'}`,
-          textContent: eng.available ? 'Ready' : 'Optional',
+          className: `status-pill ${ready ? 'status-online' : 'status-neutral'}`,
+          textContent: ready ? 'Ready' : 'Optional',
         }),
       ]),
-      el('div', { className: 'bridge-detail', textContent: eng.detail || 'Read-only local probe' }),
-    ])
-  );
+      el('div', { className: 'bridge-detail', textContent: parts.join(' • ') }),
+      actions.length > 0 ? el('div', { className: 'bridge-actions' }, actions) : null,
+    ]);
+  });
   replaceSafe(dom.bridgeEnginesList, cards);
 
-  const defaultPacks = ['phaser', 'three', 'playcanvas', 'rapier', 'rigby2d'].map((id) => ({
-    id,
-    available: false,
-  }));
-  let packs = defaultPacks;
-  if (Array.isArray(data.packs)) {
-    packs = data.packs;
-  } else if (data.packs && typeof data.packs === 'object') {
-    packs = Object.entries(data.packs).map(([id, v]) => ({
-      id,
-      available: Boolean(typeof v === 'boolean' ? v : v?.ready || v?.available || v?.installed),
-      pkg: typeof v === 'object' && v?.package ? String(v.package) : '',
-    }));
+  const packOrder = ['three', 'playcanvas', 'phaser', 'rapier', 'gelatin', 'rigby2d'];
+  const packMap = data.packs && typeof data.packs === 'object' ? data.packs : {};
+  const allBusy = state.bridgeBusy.has('js_pack:all');
+  if (dom.btnPacksInstallAll) {
+    dom.btnPacksInstallAll.disabled = allBusy;
+    dom.btnPacksInstallAll.textContent = allBusy ? 'Installing...' : 'Install All';
+  }
+  if (dom.btnPacksRemoveAll) {
+    dom.btnPacksRemoveAll.disabled = allBusy;
   }
 
-  const chips = packs.map((p) =>
-    el('span', {
-      className: `pack-chip${p.available ? ' available' : ''}`,
-      textContent: `${p.id}: ${p.available ? (p.pkg || 'ready') : 'built-in fallback'}`,
-    })
-  );
-  replaceSafe(dom.bridgePacksList, chips);
+  const packRows = packOrder.map((id) => {
+    const p = packMap[id] || {};
+    const ready = Boolean(p.ready || p.available || p.installed);
+    const busy = allBusy || state.bridgeBusy.has(`js_pack:${id}`);
+    const meta = ready
+      ? `${p.package || p.npm_package || id}${p.version ? ` v${p.version}` : ''} (${p.location || 'runtime'})`
+      : `${p.npm_package || id} • ${p.license || 'MIT'} • fallback active`;
+
+    return el('div', { className: `pack-row${ready ? ' available' : ''}` }, [
+      el('div', { className: 'pack-row-head' }, [
+        el('span', { className: 'bridge-name mono', textContent: id }),
+        el('span', {
+          className: `status-pill ${ready ? 'status-online' : 'status-neutral'}`,
+          textContent: ready ? 'Ready' : 'Fallback',
+        }),
+      ]),
+      el('div', { className: 'pack-meta mono', textContent: meta }),
+      el('div', { className: 'bridge-actions' }, [
+        el('button', {
+          type: 'button',
+          className: 'btn btn-xs btn-secondary',
+          disabled: busy,
+          textContent: busy ? 'Working...' : 'Install',
+          onClick: () => installBridgeTarget('js_pack', id),
+        }),
+        el('button', {
+          type: 'button',
+          className: 'btn btn-xs btn-danger',
+          disabled: busy || !ready,
+          textContent: 'Remove',
+          onClick: () => removeBridgeTarget('js_pack', id),
+        }),
+      ]),
+    ]);
+  });
+  replaceSafe(dom.bridgePacksList, packRows);
 }
 
 function renderAssetTray() {
@@ -2025,8 +2231,14 @@ function wireEvents() {
     createBackendProject(dom.newProjectName.value, dom.newProjectTemplate.value);
   });
 
-  // External Engine Bridges
+  // External Engine Bridges & 1-Click Install/Remove/Run
   dom.btnProbeBridges.addEventListener('click', () => probeExternalBridges(false));
+  if (dom.btnPacksInstallAll) {
+    dom.btnPacksInstallAll.addEventListener('click', () => installBridgeTarget('js_pack', 'all'));
+  }
+  if (dom.btnPacksRemoveAll) {
+    dom.btnPacksRemoveAll.addEventListener('click', () => removeBridgeTarget('js_pack', 'all'));
+  }
   dom.bridgeSyncForm.addEventListener('submit', (e) => {
     e.preventDefault();
     generateBridgeSyncPlan(dom.syncTarget.value, dom.syncOutputDir.value);

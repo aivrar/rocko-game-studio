@@ -10,8 +10,25 @@ import stat
 import tempfile
 from pathlib import Path
 
+from .bridges import (
+    RAEA_LICENSE,
+    RAEA_REPO as RAEA_SOURCE,
+    _resolve_raea_binary,
+    generate_godot_files,
+    probe_bridges_and_packs,
+)
 from .engine import script_issue, xyz
-from .storage import BUNDLE_ASSET_BYTES, StudioError, asset_bytes, contained_path, digest, directory, json_text, read_regular
+from .storage import (
+    APP_ROOT,
+    BUNDLE_ASSET_BYTES,
+    StudioError,
+    asset_bytes,
+    contained_path,
+    digest,
+    directory,
+    json_text,
+    read_regular,
+)
 
 COMMANDS = {
     "godot": ("godot4", "godot", "godot-mono"),
@@ -27,72 +44,42 @@ PACKAGES = {
     "gelatin": ("gelatin",),
 }
 
-RAEA_SOURCE = "shinyobjectz/raea"
-RAEA_LICENSE = "FSL-1.1-ALv2 (converts to Apache-2.0 after 2 years) — user-installed external React/TS + Rust/Bevy GPU runtime"
+
+def bridge_status(root, data_dir=None):
+    effective_data_dir = Path(data_dir) if data_dir is not None else (APP_ROOT / "data")
+    return probe_bridges_and_packs(effective_data_dir, root, which_fn=shutil.which)
 
 
-def bridge_status(root):
-    bridges = {}
-    for engine, names in COMMANDS.items():
-        command = next((name for name in names if shutil.which(name)), None)
-        bridges[engine] = {"ready": command is not None, "command": command}
-    godot_mcp = next((name for name in ("godot-ai-mcp", "godot-mcp") if shutil.which(name)), None)
-    bridges["godot"].update(mcp_ready=godot_mcp is not None, mcp_command=godot_mcp)
-    bridges["raea"].update(source=RAEA_SOURCE, license=RAEA_LICENSE, bundled=False)
-    packs = {}
-    for engine, packages in PACKAGES.items():
-        package = None
-        if root is not None:
-            for candidate in packages:
-                path = root / "node_modules" / candidate / "package.json"
-                try:
-                    with directory(path.parent) as fd:
-                        manifest = json.loads(read_regular(fd, path.name, 128 * 1024))
-                    if isinstance(manifest, dict) and manifest.get("name") == candidate:
-                        package = candidate
-                        break
-                except (OSError, ValueError, StudioError):
-                    continue
-        packs[engine] = {"ready": package is not None, "package": package}
-    return {"bridges": bridges, "packs": packs}
-
-
-def bridge_plan(project, target, output_dir):
+def bridge_plan(project, target, output_dir, data_dir=None):
     if target not in {"godot", "unity", "unreal", "unity_mcp", "unreal_mcp", "raea"}:
         raise StudioError(400, "invalid_argument", "Choose Godot, Unity, Unreal or Raea.")
     engine = target.removesuffix("_mcp")
     plan = {"target": target, "engine": engine, "project_id": project["project_id"], "revision": project["revision"],
             "output_dir": str(output_dir) if output_dir else None, "files": {}, "steps": []}
     if engine == "godot":
-        is_3d = project["mode"] == "3d"
-        node_type = "Node3D" if is_3d else "Node2D"
-        config = (
-            'config_version=5\n\n[application]\nconfig/name=' + json.dumps(project["name"], ensure_ascii=False)
-            + '\nrun/main_scene="res://main.tscn"\n\n[rendering]\nrenderer/rendering_method="gl_compatibility"\n'
-        )
-        nodes = [
-            '[gd_scene load_steps=2 format=3]', "",
-            '[ext_resource type="Script" path="res://main.gd" id="1"]', "",
-            f'[node name="Main" type="{node_type}"]', 'script = ExtResource("1")',
+        plan["files"] = generate_godot_files(project)
+        plan["steps"] = [
+            "Review the starter files.",
+            "Install Godot 4 via bridge_install(target='godot') and run bridge_run(target='godot', action='export_and_verify'), or copy the files into a Godot 4 project.",
         ]
-        scene = next(scene for scene in project["scenes"] if scene["id"] == project["active_scene"])
-        for index, entity in enumerate(scene["entities"], start=1):
-            x, y, z = xyz(entity.get("position", [0, 0]))
-            translation = f"Vector3({x}, {y}, {z})" if is_3d else f"Vector2({x}, {y})"
-            nodes.extend(["", f'[node name="Entity{index}" type="{node_type}" parent="."]', f"position = {translation}"])
-        plan["files"] = {
-            "project.godot": config, "main.tscn": "\n".join(nodes) + "\n",
-            "main.gd": f'extends {node_type}\n\nfunc _ready() -> void:\n\tprint("Scene loaded")\n',
-        }
-        plan["steps"] = ["Review the starter files.", "Copy the files into a new Godot 4 project and open the main scene."]
     else:
         if engine == "raea":
-            command = shutil.which("raea")
-            plan.update(ready=bool(command), command=command, source=RAEA_SOURCE, license=RAEA_LICENSE, bundled=False)
+            effective_data_dir = Path(data_dir) if data_dir is not None else (APP_ROOT / "data")
+            raea_info = _resolve_raea_binary(effective_data_dir, which_fn=shutil.which)
+            command = raea_info["path"] if raea_info else None
+            plan.update(
+                ready=raea_info is not None,
+                command=command,
+                path=command,
+                version=raea_info["version"] if raea_info else None,
+                source=RAEA_SOURCE,
+                license=RAEA_LICENSE,
+                bundled=False,
+            )
             plan["steps"] = [
-                "Verify the user-installed raea runtime is available on PATH.",
                 "Review the FSL-1.1-ALv2 license terms.",
-                "Manually map the scene entities into your external React/TS + Rust/Bevy workspace.",
+                "Install the shared raea runtime via bridge_install(target='raea', accept_license=True) or ensure raea is on PATH.",
+                "Run bridge_run(project_id=..., target='raea', action='export_and_render') to generate edit.tsx and render out.mp4.",
             ]
         else:
             plan["steps"] = ["Confirm local MCP readiness.", "Create a new target project.", "Review and map scene entities before import."]

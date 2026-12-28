@@ -23,7 +23,7 @@ if _PACKAGE not in sys.modules:
     _package = types.ModuleType(_PACKAGE)
     _package.__path__ = [str(_SRC)]
     sys.modules[_PACKAGE] = _package
-    for _name in ("storage", "engine", "exports"):
+    for _name in ("storage", "engine", "bridges", "exports"):
         _qualified = f"{_PACKAGE}.{_name}"
         _loader = _AppSourceLoader(_qualified, str(_SRC / f"{_name}.py"))
         _spec = importlib.util.spec_from_loader(_qualified, _loader)
@@ -33,9 +33,10 @@ if _PACKAGE not in sys.modules:
 
 storage = sys.modules[f"{_PACKAGE}.storage"]
 engine = sys.modules[f"{_PACKAGE}.engine"]
+bridges = sys.modules[f"{_PACKAGE}.bridges"]
 exports = sys.modules[f"{_PACKAGE}.exports"]
 DB_PATH = storage.DB_PATH
-VERSION = "0.2.2"
+VERSION = "0.3.0"
 RESPONSE_BYTES = 36_000
 MANIFEST = json.loads((_SRC.parent / "rocko-app.json").read_text(encoding="utf-8"))
 SCHEMAS = {tool["name"]: tool["input_schema"] for tool in MANIFEST["tools"]}
@@ -53,6 +54,13 @@ def _argument(value, schema, field):
         accepted = [accepted]
     if not any(kinds[kind]() for kind in accepted):
         raise storage.invalid(f"Invalid type for {field}.")
+    if "enum" in schema and value not in schema["enum"]:
+        raise storage.invalid(f"Invalid value for {field}.")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if "minimum" in schema and value < schema["minimum"]:
+            raise storage.invalid(f"{field} must be at least {schema['minimum']}.")
+        if "maximum" in schema and value > schema["maximum"]:
+            raise storage.invalid(f"{field} must be at most {schema['maximum']}.")
     if isinstance(value, dict) and schema.get("additionalProperties") is False:
         properties = schema["properties"]
         if value.keys() - properties.keys():
@@ -91,6 +99,10 @@ def _db_path(context):
     if DB_PATH != storage.DB_PATH and "data_dir" not in context:
         return DB_PATH
     return storage.database_path(context)
+
+
+def _data_dir(context):
+    return _db_path(context).parent
 
 
 def _project_result(project, **details):
@@ -253,11 +265,17 @@ def _handle(tool, arguments, context, session_action):
         return _project_list(arguments, context)
     if tool == "runtime_status":
         db = _db_path(context)
+        data_dir = db.parent
         with storage.database(db) as conn:
             health = "uninitialized" if conn is None else conn.execute("PRAGMA quick_check(1)").fetchone()[0]
-        return {"version": VERSION, "db_health": health, "storage_path": str(db), "db_path": str(db),
-                "templates": engine.TEMPLATES, "allowed_roots": [str(root) for root in storage.ROOTS],
-                "bridges": exports.bridge_status(storage.APP_ROOT)["bridges"]}
+        probe = exports.bridge_status(storage.APP_ROOT, data_dir=data_dir)
+        return {
+            "version": VERSION, "db_health": health, "storage_path": str(db), "db_path": str(db),
+            "shared_runtimes_dir": probe["shared_runtimes_dir"],
+            "app_runtime_dir": probe["app_runtime_dir"],
+            "templates": engine.TEMPLATES, "allowed_roots": [str(root) for root in storage.ROOTS],
+            "bridges": probe["bridges"], "packs": probe["packs"],
+        }
     if tool == "fx_synth":
         result = engine.synth_fx(arguments)
         if "project_id" in arguments:
@@ -271,7 +289,26 @@ def _handle(tool, arguments, context, session_action):
             with storage.database(_db_path(context)) as conn:
                 project = storage.load_project(conn, engine.identifier(arguments["project_id"], "Project ID"))
                 root = project["root"]
-        return exports.bridge_status(storage.contained_path(root) if root else storage.APP_ROOT)
+        return exports.bridge_status(
+            storage.contained_path(root) if root else storage.APP_ROOT,
+            data_dir=_data_dir(context),
+        )
+    if tool == "bridge_install":
+        return bridges.install_bridge(
+            _data_dir(context),
+            arguments["target"],
+            package_name=arguments.get("package_name"),
+            accept_license=arguments.get("accept_license"),
+            force=arguments.get("force", False),
+            which_fn=exports.shutil.which,
+        )
+    if tool == "bridge_remove":
+        return bridges.remove_bridge(
+            _data_dir(context),
+            arguments["target"],
+            package_name=arguments.get("package_name"),
+            which_fn=exports.shutil.which,
+        )
     project_id = engine.identifier(arguments["project_id"], "Project ID")
     if tool == "game_session_state":
         return _session(arguments, context, project_id, session_action)
@@ -296,8 +333,23 @@ def _handle(tool, arguments, context, session_action):
                 "playwright_script": exports.PLAYWRIGHT_SCRIPT}
     if tool == "bridge_sync_plan":
         output = storage.contained_path(arguments["output_dir"]) if "output_dir" in arguments else None
-        plan = exports.bridge_plan(project, arguments.get("target", arguments.get("engine", "godot")), output)
+        plan = exports.bridge_plan(
+            project, arguments.get("target", arguments.get("engine", "godot")), output, data_dir=_data_dir(context)
+        )
         return {"project_id": project_id, "revision": project["revision"], "plan": plan}
+    if tool == "bridge_run":
+        return bridges.run_bridge(
+            _data_dir(context),
+            project,
+            arguments["target"],
+            action=arguments.get("action"),
+            output_dir=arguments.get("output_dir"),
+            output_file=arguments.get("output_file"),
+            fps=arguments.get("fps", 30),
+            duration_frames=arguments.get("duration_frames", 90),
+            run_check=arguments.get("run_check", False),
+            which_fn=exports.shutil.which,
+        )
     output = storage.contained_path(arguments["output_dir"])
     if output in storage.ROOTS or (project.get("root") and Path(project["root"]).is_relative_to(output)):
         raise storage.invalid("Choose a dedicated export directory.")
@@ -311,7 +363,10 @@ def invoke(tool: str, arguments: dict, context: dict | None = None) -> dict:
             raise storage.invalid("Context must be an object.")
         if not isinstance(tool, str) or tool not in SCHEMAS:
             raise storage.StudioError(404, "unknown_tool", "Unknown Game Studio tool.")
-        write = tool in {"project_create", "scene_edit", "script_write", "asset_import", "export_html5"}
+        write = tool in {
+            "project_create", "scene_edit", "script_write", "asset_import", "export_html5",
+            "bridge_install", "bridge_remove", "bridge_run",
+        }
         if context.get("read_only") and write:
             raise storage.StudioError(403, "read_only", "This operation requires a writable context.")
         _bounded(arguments)
