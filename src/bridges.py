@@ -1,5 +1,6 @@
 """Managed local engine bridges: shared runtimes, 1-click install/remove, and live runs."""
 
+import base64
 import datetime
 import fnmatch
 import hashlib
@@ -86,16 +87,16 @@ JS_PACK_SPECS = {
         "repo": "dimforge/rapier.js",
     },
     "gelatin": {
-        "npm_package": "gelatin",
-        "candidates": ("gelatin",),
+        "npm_package": "@gelatin/engine",
+        "candidates": ("@gelatin/engine", "gelatin"),
         "license": "MIT",
         "repo": "IanCadle/Gelatin",
     },
     "rigby2d": {
-        "npm_package": "rigby2d",
-        "candidates": ("rigby2d",),
-        "license": "MIT",
-        "repo": "rigby2d/rigby2d",
+        "npm_package": "@rigby2d/pixi-js",
+        "candidates": ("@rigby2d/pixi-js", "rigby2d"),
+        "license": "Apache-2.0 / MIT",
+        "repo": "jaisurya-dev-art/rigby2d",
     },
 }
 
@@ -107,6 +108,7 @@ ALLOWED_DOWNLOAD_HOSTS = frozenset(
         "release-assets.githubusercontent.com",
         "github-releases.githubusercontent.com",
         "codeload.github.com",
+        "registry.npmjs.org",
     }
 )
 # Raea Linux x86_64 archive is ~346 MB compressed (~900 MB extracted);
@@ -119,7 +121,7 @@ SENSITIVE_ARCHIVE_NAMES = frozenset({".ssh", ".env", ".git"})
 STREAM_CHUNK_BYTES = 256 * 1024
 MAX_OUTPUT_CHARS = 4_000
 OUTPUT_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.(?:mp4|mov|webm|png)\Z")
-USER_AGENT = "RockoGameStudio/0.3.0"
+USER_AGENT = "RockoGameStudio/0.3.1"
 
 
 def _utc_now():
@@ -1147,6 +1149,117 @@ def _install_godot(data_dir, *, accept_license=None, force=False):
     }
 
 
+def _safe_extract_npm_tgz(archive_path, dest_dir):
+    """Safely extract an npm .tgz package archive without symlinks, devices, or path traversal."""
+    total_bytes = 0
+    file_count = 0
+    dest_resolved = dest_dir.resolve()
+    try:
+        with tarfile.open(archive_path, mode="r:gz") as tf:
+            for member in tf.getmembers():
+                file_count += 1
+                if file_count > MAX_EXTRACTED_FILES:
+                    raise StudioError(413, "archive_file_limit", "npm archive exceeded file count limit.")
+                if member.issym() or member.islnk() or member.isdev() or member.ischr() or member.isblk() or member.isfifo():
+                    raise StudioError(422, "unsafe_archive_entry", f"Unsafe link/device entry in npm archive: {member.name!r}")
+                raw_name = member.name.lstrip("./")
+                if not raw_name:
+                    continue
+                if raw_name.startswith("/") or "\\" in raw_name or "\x00" in raw_name or ":" in raw_name:
+                    raise StudioError(422, "unsafe_archive_entry", f"Unsafe path in npm archive: {member.name!r}")
+                parts = [p for p in raw_name.split("/") if p and p != "."]
+                if not parts or any(p == ".." or p.lower() in SENSITIVE_ARCHIVE_NAMES for p in parts):
+                    raise StudioError(422, "unsafe_archive_entry", f"Restricted path in npm archive: {member.name!r}")
+                target = (dest_resolved / Path(*parts)).resolve()
+                if not target.is_relative_to(dest_resolved):
+                    raise StudioError(422, "unsafe_archive_entry", f"Escaping path in npm archive: {member.name!r}")
+                if member.isdir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                if not member.isreg():
+                    continue
+                total_bytes += member.size
+                if total_bytes > MAX_EXTRACTED_BYTES:
+                    raise StudioError(413, "archive_size_limit", "npm archive exceeded extracted byte limit.")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                src_f = tf.extractfile(member)
+                if src_f is None:
+                    continue
+                with open(target, "wb") as out_f:
+                    while True:
+                        chunk = src_f.read(STREAM_CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+    except StudioError:
+        raise
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        raise StudioError(422, "invalid_archive", f"Failed extracting npm package archive: {exc}") from None
+
+
+def _install_js_pack_from_registry(runtime_dir, npm_package):
+    """Pure-Python SRI-verified tarball installer from registry.npmjs.org (no npm/Node required)."""
+    encoded_pkg = urllib.parse.quote(npm_package, safe="@/")
+    meta_url = f"https://registry.npmjs.org/{encoded_pkg}/latest"
+    meta = fetch_json(meta_url, timeout=30)
+    dist = meta.get("dist")
+    if not isinstance(dist, dict) or not isinstance(dist.get("tarball"), str):
+        raise StudioError(
+            502,
+            "invalid_release_metadata",
+            f"npm registry metadata for {npm_package} lacked dist.tarball.",
+            package=npm_package,
+        )
+    tarball_url = dist["tarball"]
+    integrity = str(dist.get("integrity") or "").strip()
+    shasum = str(dist.get("shasum") or "").strip().lower()
+
+    stage_root = _ensure_safe_dir(runtime_dir / f"stage_npm_{os.getpid()}")
+    try:
+        tgz_path = stage_root / "pkg.tgz"
+        dl = download_to_file(tarball_url, tgz_path, timeout=120)
+        if integrity.startswith("sha512-"):
+            try:
+                expected_hex = base64.b64decode(integrity[len("sha512-") :], validate=True).hex()
+            except Exception:
+                raise StudioError(422, "checksum_invalid", f"Malformed SRI sha512 integrity for {npm_package}.") from None
+            _verify_checksum(dl["sha512"], expected_hex, algorithm="sha512", asset_name=npm_package)
+        elif shasum and re.fullmatch(r"[0-9a-f]{40}", shasum):
+            h1 = hashlib.sha1()
+            with open(tgz_path, "rb") as stream:
+                while True:
+                    chunk = stream.read(STREAM_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    h1.update(chunk)
+            _verify_checksum(h1.hexdigest(), shasum, algorithm="sha1", asset_name=npm_package)
+        else:
+            raise StudioError(422, "checksum_invalid", f"npm registry entry for {npm_package} lacked integrity checksum.")
+
+        extract_dir = _ensure_safe_dir(stage_root / "extract")
+        _safe_extract_npm_tgz(tgz_path, extract_dir)
+        pkg_root = extract_dir / "package"
+        if not pkg_root.is_dir():
+            subdirs = [p for p in extract_dir.iterdir() if p.is_dir()]
+            if len(subdirs) == 1:
+                pkg_root = subdirs[0]
+            else:
+                raise StudioError(422, "invalid_archive", f"Unexpected npm tarball layout for {npm_package}.")
+
+        dest_dir = runtime_dir / "node_modules" / Path(*npm_package.split("/"))
+        _ensure_safe_dir(dest_dir.parent)
+        _publish_stage_dir(pkg_root, dest_dir)
+        return {
+            "package": npm_package,
+            "version": str(meta.get("version") or ""),
+            "sha512": dl["sha512"],
+            "size_bytes": dl["size_bytes"],
+            "method": "registry_tarball",
+        }
+    finally:
+        shutil.rmtree(stage_root, ignore_errors=True)
+
+
 def _install_js_packs(data_dir, package_name, *, accept_license=None, which_fn=shutil.which):
     if accept_license is False:
         raise StudioError(
@@ -1160,40 +1273,48 @@ def _install_js_packs(data_dir, package_name, *, accept_license=None, which_fn=s
     selected = list(JS_PACK_SPECS) if package_name == "all" else [package_name]
     npm_packages = [JS_PACK_SPECS[key]["npm_package"] for key in selected]
     npm_bin = which_fn("npm")
-    if not npm_bin:
-        raise StudioError(
-            412,
-            "npm_unavailable",
-            "npm is not available on PATH; install Node.js/npm to install JS engine packs.",
-            target="js_pack",
-            package_name=package_name,
-        )
-    runtime_dir = _ensure_safe_dir(app_runtime_dir(data_dir))
-    cache_dir = _ensure_safe_dir(runtime_dir / ".npm-cache", allow_hidden_leaf=True)
-    env = _runtime_env(runtime_dir)
+    # Never rely on Windows C: interop npm inside WSL when installing Linux runtimes
+    if npm_bin and npm_bin.replace("\\", "/").lower().startswith("/mnt/c/"):
+        npm_bin = None
 
-    cmd = [
-        npm_bin,
-        "install",
-        "--prefix",
-        str(runtime_dir),
-        "--cache",
-        str(cache_dir),
-        "--no-audit",
-        "--no-fund",
-        *npm_packages,
-    ]
-    res = _run_subprocess(cmd, cwd=runtime_dir, env=env, timeout=300)
-    if res["returncode"] != 0:
-        raise StudioError(
-            502,
-            "npm_install_failed",
-            f"npm install exited with status {res['returncode']}.",
-            returncode=res["returncode"],
-            stdout=res["stdout"],
-            stderr=res["stderr"],
-            packages=npm_packages,
-        )
+    runtime_dir = _ensure_safe_dir(app_runtime_dir(data_dir))
+    install_method = "npm"
+    registry_receipts = []
+    rc = 0
+    stdout_text = ""
+    stderr_text = ""
+    if npm_bin:
+        cache_dir = _ensure_safe_dir(runtime_dir / ".npm-cache", allow_hidden_leaf=True)
+        env = _runtime_env(runtime_dir)
+        cmd = [
+            npm_bin,
+            "install",
+            "--prefix",
+            str(runtime_dir),
+            "--cache",
+            str(cache_dir),
+            "--no-audit",
+            "--no-fund",
+            *npm_packages,
+        ]
+        res = _run_subprocess(cmd, cwd=runtime_dir, env=env, timeout=300)
+        if res["returncode"] != 0:
+            raise StudioError(
+                502,
+                "npm_install_failed",
+                f"npm install exited with status {res['returncode']}.",
+                returncode=res["returncode"],
+                stdout=res["stdout"],
+                stderr=res["stderr"],
+                packages=npm_packages,
+            )
+        rc = res["returncode"]
+        stdout_text = res["stdout"]
+        stderr_text = res["stderr"]
+    else:
+        install_method = "registry_tarball"
+        for pkg in npm_packages:
+            registry_receipts.append(_install_js_pack_from_registry(runtime_dir, pkg))
 
     status = probe_bridges_and_packs(data_dir, which_fn=which_fn)
     packs = status["packs"]
@@ -1201,9 +1322,12 @@ def _install_js_packs(data_dir, package_name, *, accept_license=None, which_fn=s
         "schema_version": 1,
         "target": "js_pack",
         "runtime_dir": str(runtime_dir),
+        "install_method": install_method,
         "installed_at": _utc_now(),
         "packs": {k: packs[k] for k in JS_PACK_SPECS if packs[k]["ready"]},
     }
+    if registry_receipts:
+        receipt["registry_receipts"] = registry_receipts
     _write_json_atomic(runtime_dir / "js_packs.json", receipt)
 
     return {
@@ -1212,13 +1336,14 @@ def _install_js_packs(data_dir, package_name, *, accept_license=None, which_fn=s
         "installed": all(packs[key]["ready"] for key in selected),
         "reused": False,
         "shared": False,
+        "install_method": install_method,
         "install_dir": str(runtime_dir / "node_modules"),
         "receipt_path": str(runtime_dir / "js_packs.json"),
         "packages": npm_packages,
         "packs": {key: packs[key] for key in selected},
-        "returncode": res["returncode"],
-        "stdout": res["stdout"],
-        "stderr": res["stderr"],
+        "returncode": rc,
+        "stdout": stdout_text,
+        "stderr": stderr_text,
     }
 
 

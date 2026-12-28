@@ -105,7 +105,7 @@ class GameStudioTests(unittest.TestCase):
     def test_manifest_is_strict_and_complete(self):
         manifest = APP.MANIFEST
         self.assertEqual(manifest["app_id"], "rocko-game-studio")
-        self.assertEqual(manifest["version"], "0.3.0")
+        self.assertEqual(manifest["version"], "0.3.1")
         self.assertLess((ROOT / "rocko-app.json").stat().st_size, 65_536)
         tools = {entry["name"]: entry for entry in manifest["tools"]}
         self.assertEqual(len(tools), 17)
@@ -199,7 +199,7 @@ class GameStudioTests(unittest.TestCase):
         self.assertTrue(unlocked["ok"])
         status = self.call("runtime_status")
         self.assertTrue(status["ok"])
-        self.assertEqual(status["version"], "0.3.0")
+        self.assertEqual(status["version"], "0.3.1")
         self.assertEqual(status["shared_runtimes_dir"], str(self.shared_dir))
         self.assertIn("packs", status)
 
