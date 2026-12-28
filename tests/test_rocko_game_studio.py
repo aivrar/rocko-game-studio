@@ -105,7 +105,7 @@ class GameStudioTests(unittest.TestCase):
     def test_manifest_is_strict_and_complete(self):
         manifest = APP.MANIFEST
         self.assertEqual(manifest["app_id"], "rocko-game-studio")
-        self.assertEqual(manifest["version"], "0.3.1")
+        self.assertEqual(manifest["version"], "0.3.2")
         self.assertLess((ROOT / "rocko-app.json").stat().st_size, 65_536)
         tools = {entry["name"]: entry for entry in manifest["tools"]}
         self.assertEqual(len(tools), 17)
@@ -199,7 +199,7 @@ class GameStudioTests(unittest.TestCase):
         self.assertTrue(unlocked["ok"])
         status = self.call("runtime_status")
         self.assertTrue(status["ok"])
-        self.assertEqual(status["version"], "0.3.1")
+        self.assertEqual(status["version"], "0.3.2")
         self.assertEqual(status["shared_runtimes_dir"], str(self.shared_dir))
         self.assertIn("packs", status)
 
@@ -210,6 +210,7 @@ class GameStudioTests(unittest.TestCase):
             {"id": "playcanvas_3d", "name": "Physics Sandbox", "mode": "3d", "gameplay": "sandbox"},
             {"id": "godot_bridge", "name": "Top-Down Arena", "mode": "2d", "gameplay": "top_down"},
             {"id": "gelatin_3d", "name": "Gelatin 3D (Zero-Dep WebGPU)", "mode": "3d", "gameplay": "explorer"},
+            {"id": "raysynapse_3d", "name": "RaySynapse 3D (Photometric WebGPU)", "mode": "3d", "gameplay": "explorer"},
         ]
         for tool in ("project_list", "runtime_status"):
             with self.subTest(tool=tool):
@@ -721,12 +722,134 @@ exit 1
     def test_bridge_run_requires_installed_runtime(self):
         self.create_project()
         with patch.object(APP.exports.shutil, "which", return_value=None):
-            for target in ("raea", "godot"):
+            for target in ("raea", "godot", "raysynapse"):
                 with self.subTest(target=target):
                     res = self.call("bridge_run", {"project_id": "test-game", "target": target})
                     self.assertFalse(res["ok"])
                     self.assertEqual(res["error"]["status"], 412)
                     self.assertEqual(res["error"]["code"], "runtime_not_installed")
+
+    def test_raysynapse_install_export_and_remove(self):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            entries = {
+                "package/package.json": json.dumps({"name": "raysynapse", "version": "0.1.0-alpha.12"}).encode(),
+                "package/dist/index.js": b"export const createRenderer = async () => ({});\nexport const checkSupport = async () => ({ ok: true });\nexport class RaySynapseError extends Error {}\n",
+                "package/dist/raysynapse.js": b"export default {};\n",
+                "package/dist/raysynapse.wasm": b"\x00asm\x01\x00\x00\x00",
+                "package/cli/raysynapse.mjs": b"console.log('raysynapse');\n",
+                "package/docs/index.md": b"# RaySynapse Docs\n",
+                "package/LICENSE": b"MIT License\n",
+                "package/NOTICES.md": b"Third-party notices\n",
+            }
+            for name, payload in entries.items():
+                ti = tarfile.TarInfo(name)
+                ti.size = len(payload)
+                ti.mode = 0o644
+                tf.addfile(ti, io.BytesIO(payload))
+        tgz_bytes = buf.getvalue()
+        tgz_sha = hashlib.sha256(tgz_bytes).hexdigest()
+        sums_bytes = f"{tgz_sha}  raysynapse-0.1.0-alpha.12-npm.tgz\n".encode("utf-8")
+        releases_json = json.dumps([
+            {
+                "tag_name": "v0.1.0-alpha.12",
+                "draft": False,
+                "prerelease": True,
+                "assets": [
+                    {
+                        "name": "raysynapse-0.1.0-alpha.12-npm.tgz",
+                        "browser_download_url": "https://github.com/georgevibing/raysynapse/releases/download/v0.1.0-alpha.12/raysynapse-0.1.0-alpha.12-npm.tgz",
+                    },
+                    {
+                        "name": "SHA256SUMS.txt",
+                        "browser_download_url": "https://github.com/georgevibing/raysynapse/releases/download/v0.1.0-alpha.12/SHA256SUMS.txt",
+                    },
+                ],
+            }
+        ]).encode("utf-8")
+
+        # Decline license must fail cleanly
+        declined = self.call("bridge_install", {"target": "raysynapse", "accept_license": False})
+        self.assertFalse(declined["ok"])
+        self.assertEqual(declined["error"]["code"], "license_required")
+
+        # Checksum mismatch must fail cleanly without leaving partial install
+        def fake_bad_open(req, timeout=120):
+            url = req.full_url
+            if "api.github.com" in url:
+                return _FakeHTTPResponse(releases_json)
+            if "SHA256SUMS" in url:
+                return _FakeHTTPResponse(b"0" * 64 + b"  raysynapse-0.1.0-alpha.12-npm.tgz\n")
+            return _FakeHTTPResponse(tgz_bytes)
+
+        with patch.object(APP.bridges, "_http_open", side_effect=fake_bad_open):
+            bad = self.call("bridge_install", {"target": "raysynapse", "accept_license": True})
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["error"]["code"], "checksum_mismatch")
+        self.assertFalse((self.shared_dir / "raysynapse" / "sdk").exists())
+
+        # Valid install into shared runtime
+        def fake_good_open(req, timeout=120):
+            url = req.full_url
+            if "api.github.com" in url:
+                return _FakeHTTPResponse(releases_json)
+            if "SHA256SUMS" in url:
+                return _FakeHTTPResponse(sums_bytes)
+            return _FakeHTTPResponse(tgz_bytes)
+
+        with patch.object(APP.bridges, "_http_open", side_effect=fake_good_open):
+            inst = self.call("bridge_install", {"target": "raysynapse", "accept_license": True})
+        self.assertTrue(inst["ok"], inst)
+        self.assertTrue(inst["installed"])
+        self.assertTrue(inst["shared"])
+        self.assertFalse(inst["reused"])
+        self.assertEqual(inst["version"], "0.1.0-alpha.12")
+        self.assertEqual(inst["sha256"], tgz_sha)
+
+        # Second call reuses without network
+        reused = self.call("bridge_install", {"target": "raysynapse", "accept_license": True})
+        self.assertTrue(reused["ok"], reused)
+        self.assertTrue(reused["reused"])
+
+        status = self.call("bridge_status", read_only=True)
+        self.assertTrue(status["bridges"]["raysynapse"]["ready"])
+        self.assertTrue(status["bridges"]["raysynapse"]["shared"])
+        self.assertEqual(status["bridges"]["raysynapse"]["version"], "0.1.0-alpha.12")
+
+        # Create RaySynapse 3D project, build sync plan, and export runnable WebGPU workspace
+        created = self.create_project(template="raysynapse_3d", project_id="rs-showcase")
+        self.assertEqual(created["project"]["mode"], "3d")
+        plan = self.call("bridge_sync_plan", {"project_id": "rs-showcase", "target": "raysynapse"})
+        self.assertTrue(plan["ok"], plan)
+        self.assertTrue(plan["plan"]["ready"])
+        self.assertIn("main.mjs", plan["plan"]["files"])
+
+        run_res = self.call("bridge_run", {
+            "project_id": "rs-showcase",
+            "target": "raysynapse",
+            "action": "export_project",
+        })
+        self.assertTrue(run_res["ok"], run_res)
+        self.assertTrue(run_res["success"], run_res)
+        ws = Path(run_res["workspace_dir"])
+        self.assertTrue((ws / "index.html").is_file())
+        self.assertTrue((ws / "main.mjs").is_file())
+        self.assertTrue((ws / "serve.py").is_file())
+        # Zero-bloat design: serve.py mounts the shared SDK directly instead of duplicating ~16 MB per export!
+        self.assertFalse((ws / "vendor").exists())
+        self.assertIn(str(self.shared_dir / "raysynapse" / "sdk"), (ws / "serve.py").read_text(encoding="utf-8"))
+
+        # Sibling viewer directory in _shared_runtimes/raysynapse/viewer must survive SDK removal
+        sibling_viewer = self.shared_dir / "raysynapse" / "viewer"
+        sibling_viewer.mkdir(parents=True, exist_ok=True)
+        (sibling_viewer / "marker.txt").write_text("viewer-kept", encoding="utf-8")
+
+        rem = self.call("bridge_remove", {"target": "raysynapse"})
+        self.assertTrue(rem["ok"], rem)
+        self.assertTrue(rem["removed"])
+        self.assertTrue((sibling_viewer / "marker.txt").is_file())
+        after = self.call("bridge_status", read_only=True)
+        self.assertFalse(after["bridges"]["raysynapse"]["ready"])
 
     def test_response_budget_and_warning_free_connections(self):
         with warnings.catch_warnings(record=True) as seen:

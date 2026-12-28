@@ -36,7 +36,7 @@ engine = sys.modules[f"{_PACKAGE}.engine"]
 bridges = sys.modules[f"{_PACKAGE}.bridges"]
 exports = sys.modules[f"{_PACKAGE}.exports"]
 DB_PATH = storage.DB_PATH
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 RESPONSE_BYTES = 36_000
 MANIFEST = json.loads((_SRC.parent / "rocko-app.json").read_text(encoding="utf-8"))
 SCHEMAS = {tool["name"]: tool["input_schema"] for tool in MANIFEST["tools"]}

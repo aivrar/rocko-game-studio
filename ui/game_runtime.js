@@ -520,6 +520,15 @@ export const TEMPLATE_CATALOG = [
     description: 'Rapier-style rigidbody playground with bouncy orbs, stacked crates, and click shockwave impulses.',
   },
   {
+    key: 'raysynapse_3d',
+    backend_template: 'raysynapse_3d',
+    engine_mode: '3d',
+    genre: 'explorer_3d',
+    title: 'RaySynapse 3D (WebGPU)',
+    badge: 'raysynapse_3d',
+    description: 'Photometric WebGPU 3D starter ready for 1-click RaySynapse WASM export with cascaded shadows and studio lighting.',
+  },
+  {
     key: 'godot_bridge',
     backend_template: 'godot_bridge',
     engine_mode: '3d',
@@ -664,10 +673,16 @@ export function createStarterProject(templateKey = 'platformer_2d', customName =
     };
   }
 
-  if (meta.key === 'explorer_3d' || meta.key === 'godot_bridge') {
+  if (meta.key === 'explorer_3d' || meta.key === 'godot_bridge' || meta.key === 'raysynapse_3d') {
     return {
       project_id: `local_${meta.key}`,
-      name: customName || (meta.key === 'godot_bridge' ? 'Godot Bridge World' : 'Neon Canyon Circuit'),
+      name:
+        customName ||
+        (meta.key === 'godot_bridge'
+          ? 'Godot Bridge World'
+          : meta.key === 'raysynapse_3d'
+            ? 'RaySynapse WebGPU Showcase'
+            : 'Neon Canyon Circuit'),
       template: meta.backend_template,
       engine_mode: '3d',
       genre: 'explorer_3d',

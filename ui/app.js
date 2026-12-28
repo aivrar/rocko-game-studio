@@ -270,7 +270,10 @@ function normalizeProject(raw, topResponse = {}) {
     engineMode = '2d';
   } else {
     engineMode =
-      template === 'threejs_3d' || template === 'playcanvas_3d' || template === 'gelatin_3d'
+      template === 'threejs_3d' ||
+      template === 'playcanvas_3d' ||
+      template === 'gelatin_3d' ||
+      template === 'raysynapse_3d'
         ? '3d'
         : '2d';
   }
@@ -1626,17 +1629,18 @@ function renderBridgeCards() {
   const labelMap = {
     raea: 'Raea (Shared Runtime · FSL-1.1-ALv2)',
     godot: 'Godot 4 (MIT · Headless Verify)',
+    raysynapse: 'RaySynapse 3D (Shared WebGPU SDK · MIT)',
     material_maker: 'Material Maker',
     unity_mcp: 'Unity MCP',
     unreal_mcp: 'Unreal EngineWire MCP',
   };
   const bridgeMap = data.bridges && typeof data.bridges === 'object' ? data.bridges : {};
-  const orderedIds = ['raea', 'godot', 'material_maker', 'unity_mcp', 'unreal_mcp'];
+  const orderedIds = ['raea', 'godot', 'raysynapse', 'material_maker', 'unity_mcp', 'unreal_mcp'];
 
   const cards = orderedIds.map((id) => {
     const v = bridgeMap[id] || {};
     const ready = Boolean(v.ready || v.available || v.installed);
-    const installable = id === 'raea' || id === 'godot';
+    const installable = id === 'raea' || id === 'godot' || id === 'raysynapse';
     const parts = [];
     if (v.version) parts.push(`v${String(v.version).replace(/^v/i, '')}`);
     if (v.location) parts.push(String(v.location));
@@ -1667,8 +1671,14 @@ function renderBridgeCards() {
           type: 'button',
           className: 'btn btn-xs btn-accent',
           disabled: anyBusy || !ready,
-          textContent: busyRun ? 'Running...' : (id === 'raea' ? 'Run Render' : 'Run Verify'),
-          onClick: () => runBridgeTarget(id, id === 'raea' ? 'export_and_render' : 'export_and_verify'),
+          textContent: busyRun
+            ? 'Running...'
+            : (id === 'raea' ? 'Run Render' : id === 'raysynapse' ? 'Export WebGPU' : 'Run Verify'),
+          onClick: () =>
+            runBridgeTarget(
+              id,
+              id === 'raea' ? 'export_and_render' : id === 'raysynapse' ? 'export_project' : 'export_and_verify'
+            ),
         })
       );
       actions.push(

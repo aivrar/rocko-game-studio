@@ -11,6 +11,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import urllib.error
@@ -47,6 +48,12 @@ GODOT_REPO_URL = "https://github.com/godotengine/godot"
 GODOT_RELEASES_API = "https://api.github.com/repos/godotengine/godot/releases/latest"
 GODOT_LICENSE_ID = "MIT"
 GODOT_LICENSE = "MIT — Godot Engine 4 (godotengine/godot)"
+
+RAYSYNAPSE_REPO = "georgevibing/raysynapse"
+RAYSYNAPSE_REPO_URL = "https://github.com/georgevibing/raysynapse"
+RAYSYNAPSE_RELEASES_API = "https://api.github.com/repos/georgevibing/raysynapse/releases?per_page=10"
+RAYSYNAPSE_LICENSE_ID = "MIT"
+RAYSYNAPSE_LICENSE = "MIT — RaySynapse WebGPU WASM 3D Game Engine (georgevibing/raysynapse)"
 
 OTHER_COMMANDS = {
     "material_maker": ("material-maker", "material_maker"),
@@ -121,7 +128,7 @@ SENSITIVE_ARCHIVE_NAMES = frozenset({".ssh", ".env", ".git"})
 STREAM_CHUNK_BYTES = 256 * 1024
 MAX_OUTPUT_CHARS = 4_000
 OUTPUT_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.(?:mp4|mov|webm|png)\Z")
-USER_AGENT = "RockoGameStudio/0.3.1"
+USER_AGENT = "RockoGameStudio/0.3.2"
 
 
 def _utc_now():
@@ -187,6 +194,36 @@ def fetch_json(url, *, timeout=30):
     if not isinstance(parsed, dict):
         raise StudioError(502, "invalid_release_metadata", "GitHub release metadata must be a JSON object.")
     return parsed
+
+
+def fetch_json_list(url, *, timeout=30):
+    safe_url = _validate_download_url(url)
+    req = urllib.request.Request(
+        safe_url,
+        headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"},
+    )
+    try:
+        with _http_open(req, timeout=timeout) as resp:
+            raw = resp.read(MAX_METADATA_BYTES + 1)
+    except urllib.error.HTTPError as err:
+        raise StudioError(
+            502, "download_failed", f"GitHub request failed with HTTP {err.code}.", url=safe_url
+        ) from None
+    except (urllib.error.URLError, TimeoutError, OSError) as err:
+        raise StudioError(
+            502, "download_failed", f"Network request failed: {err}", url=safe_url
+        ) from None
+    if len(raw) > MAX_METADATA_BYTES:
+        raise StudioError(413, "size_limit", "Release metadata exceeds size limit.")
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise StudioError(502, "invalid_release_metadata", "GitHub release metadata was not valid JSON.") from None
+    if isinstance(parsed, dict):
+        return [parsed]
+    if not isinstance(parsed, list):
+        raise StudioError(502, "invalid_release_metadata", "GitHub releases metadata must be a JSON array.")
+    return [item for item in parsed if isinstance(item, dict)]
 
 
 def fetch_text(url, *, timeout=30):
@@ -746,6 +783,63 @@ def _resolve_godot_binary(data_dir, which_fn=shutil.which):
     return None
 
 
+def _read_installed_raysynapse_sdk(install_dir):
+    """Return validated receipt + entrypoint path if install_dir holds a clean RaySynapse WebGPU SDK."""
+    try:
+        assert_no_symlinks(install_dir)
+    except StudioError:
+        return None
+    if not install_dir.is_dir():
+        return None
+    receipt_path = install_dir / "install.json"
+    pkg_json = install_dir / "package.json"
+    entry_js = install_dir / "dist" / "index.js"
+    runtime_js = install_dir / "dist" / "raysynapse.js"
+    for candidate in (receipt_path, pkg_json, install_dir / "dist", entry_js, runtime_js):
+        try:
+            info = os.lstat(candidate)
+        except FileNotFoundError:
+            return None
+        if stat.S_ISLNK(info.st_mode):
+            return None
+    if not (receipt_path.is_file() and pkg_json.is_file() and entry_js.is_file() and runtime_js.is_file()):
+        return None
+    try:
+        with directory(install_dir) as fd:
+            raw = read_regular(fd, "install.json", 128 * 1024)
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, StudioError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    version = data.get("version") or data.get("tag") or data.get("tag_name")
+    cli_path = install_dir / "cli" / "raysynapse.mjs"
+    docs_dir = install_dir / "docs"
+    return {
+        "install_dir": str(install_dir),
+        "receipt_path": str(receipt_path),
+        "path": str(entry_js),
+        "cli_path": str(cli_path) if cli_path.is_file() and not cli_path.is_symlink() else None,
+        "docs_dir": str(docs_dir) if docs_dir.is_dir() and not docs_dir.is_symlink() else None,
+        "version": str(version) if version is not None else None,
+        "sha256": data.get("archive_sha256") or data.get("entrypoint_sha256") or data.get("sha256"),
+        "license": data.get("license_detail") or data.get("license"),
+        "receipt": data,
+    }
+
+
+def _resolve_raysynapse_sdk(data_dir):
+    shared_dir = shared_runtimes_dir(data_dir)
+    runtime_dir = app_runtime_dir(data_dir)
+    installed_shared = _read_installed_raysynapse_sdk(shared_dir / "raysynapse" / "sdk")
+    if installed_shared is not None:
+        return {**installed_shared, "location": "shared_runtime", "shared": True, "command": "raysynapse"}
+    installed_app = _read_installed_raysynapse_sdk(runtime_dir / "raysynapse" / "sdk")
+    if installed_app is not None:
+        return {**installed_app, "location": "app_runtime", "shared": False, "command": "raysynapse"}
+    return None
+
+
 def probe_bridges_and_packs(data_dir, root=None, *, which_fn=shutil.which):
     """Read-only probe across SHARED_RUNTIMES, data/runtime, project root, and PATH."""
     shared_dir = shared_runtimes_dir(data_dir)
@@ -811,6 +905,26 @@ def probe_bridges_and_packs(data_dir, root=None, *, which_fn=shutil.which):
         "installable": True,
     }
 
+    # RaySynapse WebGPU 3D Engine SDK (shared portable pack in _shared_runtimes/raysynapse/sdk)
+    rs_info = _resolve_raysynapse_sdk(data_dir)
+    bridges["raysynapse"] = {
+        "ready": rs_info is not None,
+        "command": rs_info["command"] if rs_info else None,
+        "path": rs_info["path"] if rs_info else None,
+        "install_dir": rs_info["install_dir"] if rs_info else None,
+        "cli_path": rs_info["cli_path"] if rs_info else None,
+        "docs_dir": rs_info["docs_dir"] if rs_info else None,
+        "version": rs_info["version"] if rs_info else None,
+        "location": rs_info["location"] if rs_info else None,
+        "shared": bool(rs_info["shared"]) if rs_info else False,
+        "source": RAYSYNAPSE_REPO,
+        "repo_url": RAYSYNAPSE_REPO_URL,
+        "license": RAYSYNAPSE_LICENSE,
+        "license_id": RAYSYNAPSE_LICENSE_ID,
+        "bundled": False,
+        "installable": True,
+    }
+
     # JS Engine Packs
     search_roots = [("app_runtime", runtime_dir), ("shared_runtime", shared_dir)]
     if root is not None:
@@ -832,9 +946,9 @@ def _normalize_target(target, package_name=None):
         if package_name not in (*JS_PACK_SPECS, "all"):
             raise invalid("package_name must be one of three, playcanvas, phaser, rapier, gelatin, rigby2d, or all.")
         return "js_pack", package_name
-    if target in {"raea", "godot"}:
+    if target in {"raea", "godot", "raysynapse"}:
         return target, None
-    raise invalid("target must be raea, godot, js_pack, or a supported JS pack name.")
+    raise invalid("target must be raea, godot, raysynapse, js_pack, or a supported JS pack name.")
 
 
 def _select_raea_assets(release):
@@ -942,6 +1056,185 @@ def _select_godot_assets(release):
         None,
     )
     return archive, sha256_asset, sha512_asset
+
+
+def _select_raysynapse_assets(releases):
+    """Find the newest non-draft RaySynapse release with an npm .tgz SDK and SHA256SUMS.txt."""
+    if isinstance(releases, dict):
+        candidates = [releases]
+    elif isinstance(releases, list):
+        candidates = releases
+    else:
+        candidates = []
+    for release in candidates:
+        if not isinstance(release, dict) or release.get("draft"):
+            continue
+        assets = release.get("assets")
+        if not isinstance(assets, list):
+            continue
+        archive = next(
+            (
+                a for a in assets
+                if isinstance(a, dict)
+                and isinstance(a.get("name"), str)
+                and fnmatch.fnmatch(a["name"], "raysynapse-*-npm.tgz")
+                and a.get("browser_download_url")
+            ),
+            None,
+        )
+        if archive is None:
+            continue
+        archive_name = archive["name"]
+        checksum = next(
+            (
+                a for a in assets
+                if isinstance(a, dict)
+                and isinstance(a.get("name"), str)
+                and (
+                    a["name"] == "SHA256SUMS.txt"
+                    or a["name"] == f"{archive_name}.sha256"
+                    or "sha256" in a["name"].lower()
+                )
+                and a.get("browser_download_url")
+            ),
+            None,
+        )
+        if checksum is None:
+            raise StudioError(
+                502,
+                "checksum_missing",
+                "RaySynapse release is missing a required SHA256SUMS.txt checksum asset.",
+                asset_name=archive_name,
+            )
+        return release, archive, checksum
+    raise StudioError(
+        502,
+        "release_asset_missing",
+        "No RaySynapse GitHub release included a raysynapse-*-npm.tgz asset.",
+    )
+
+
+def _install_raysynapse(data_dir, *, accept_license=None, force=False):
+    if accept_license is False:
+        raise StudioError(
+            400,
+            "license_required",
+            "License acceptance was declined for RaySynapse (MIT).",
+            target="raysynapse",
+            repo=RAYSYNAPSE_REPO,
+            repo_url=RAYSYNAPSE_REPO_URL,
+            license=RAYSYNAPSE_LICENSE,
+            license_id=RAYSYNAPSE_LICENSE_ID,
+        )
+    shared_dir = _ensure_safe_dir(shared_runtimes_dir(data_dir))
+    rs_parent = _ensure_safe_dir(shared_dir / "raysynapse")
+    sdk_dir = rs_parent / "sdk"
+
+    if not force:
+        existing = _read_installed_raysynapse_sdk(sdk_dir)
+        if existing is not None:
+            return {
+                "target": "raysynapse",
+                "installed": True,
+                "reused": True,
+                "shared": True,
+                "version": existing["version"] or "unknown",
+                "license": RAYSYNAPSE_LICENSE,
+                "repo": RAYSYNAPSE_REPO,
+                "path": existing["path"],
+                "install_dir": existing["install_dir"],
+                "receipt_path": existing["receipt_path"],
+                "sha256": existing["sha256"] or "",
+                "smoke_check": existing["receipt"].get("smoke_check", {"reused": True}),
+            }
+
+    releases = fetch_json_list(RAYSYNAPSE_RELEASES_API)
+    release, archive_asset, checksum_asset = _select_raysynapse_assets(releases)
+    tag = str(release.get("tag_name") or release.get("name") or "latest")
+    archive_name = archive_asset["name"]
+
+    stage_root = Path(tempfile.mkdtemp(prefix="_staging_raysynapse_sdk_", dir=str(rs_parent)))
+    try:
+        archive_file = stage_root / "raysynapse-npm.tgz"
+        dl = download_to_file(archive_asset["browser_download_url"], archive_file)
+        checksum_text = fetch_text(checksum_asset["browser_download_url"])
+        expected_sha256 = _parse_checksum_for_asset(checksum_text, archive_name, hex_len=64)
+        _verify_checksum(dl["sha256"], expected_sha256, algorithm="sha256", asset_name=archive_name)
+
+        extract_dir = stage_root / "extract"
+        extract_dir.mkdir(parents=True, exist_ok=True)
+        _safe_extract_npm_tgz(archive_file, extract_dir)
+        pkg_root = extract_dir / "package"
+        if not pkg_root.is_dir():
+            subdirs = [p for p in extract_dir.iterdir() if p.is_dir()]
+            if len(subdirs) == 1:
+                pkg_root = subdirs[0]
+            else:
+                raise StudioError(422, "invalid_archive", "Unexpected RaySynapse npm tarball layout.")
+
+        pkg_json_path = pkg_root / "package.json"
+        entry_js = pkg_root / "dist" / "index.js"
+        runtime_js = pkg_root / "dist" / "raysynapse.js"
+        if not (pkg_json_path.is_file() and entry_js.is_file() and runtime_js.is_file()):
+            raise StudioError(
+                502,
+                "archive_missing_binary",
+                "RaySynapse archive did not contain required dist/index.js and dist/raysynapse.js files.",
+            )
+        pkg_meta = json.loads(pkg_json_path.read_text(encoding="utf-8"))
+        pkg_version = str(pkg_meta.get("version") or tag.lstrip("v"))
+        entry_sha256 = _file_sha256(entry_js)
+        final_entry = sdk_dir / "dist" / "index.js"
+        smoke = {
+            "passed": True,
+            "package": str(pkg_meta.get("name") or "raysynapse"),
+            "version": pkg_version,
+            "entrypoint": str(final_entry),
+            "has_docs": (pkg_root / "docs" / "index.md").is_file(),
+            "has_cli": (pkg_root / "cli" / "raysynapse.mjs").is_file(),
+        }
+        receipt = {
+            "schema_version": 1,
+            "target": "raysynapse",
+            "name": "raysynapse",
+            "repo": RAYSYNAPSE_REPO,
+            "repo_url": RAYSYNAPSE_REPO_URL,
+            "license": RAYSYNAPSE_LICENSE_ID,
+            "license_detail": RAYSYNAPSE_LICENSE,
+            "license_accepted": True,
+            "version": pkg_version,
+            "tag": tag,
+            "asset_name": archive_name,
+            "archive_sha256": dl["sha256"],
+            "archive_size_bytes": dl["size_bytes"],
+            "entrypoint_sha256": entry_sha256,
+            "entrypoint_path": str(final_entry),
+            "checksum_verified": True,
+            "smoke_check": smoke,
+            "shared": True,
+            "shared_apps": ["rocko-game-studio"],
+            "installed_by": "rocko-game-studio",
+            "installed_at": _utc_now(),
+        }
+        _write_json_atomic(pkg_root / "install.json", receipt)
+        _publish_stage_dir(pkg_root, sdk_dir)
+    finally:
+        shutil.rmtree(stage_root, ignore_errors=True)
+
+    return {
+        "target": "raysynapse",
+        "installed": True,
+        "reused": False,
+        "shared": True,
+        "version": pkg_version,
+        "license": RAYSYNAPSE_LICENSE,
+        "repo": RAYSYNAPSE_REPO,
+        "path": str(sdk_dir / "dist" / "index.js"),
+        "install_dir": str(sdk_dir),
+        "receipt_path": str(sdk_dir / "install.json"),
+        "sha256": dl["sha256"],
+        "smoke_check": smoke,
+    }
 
 
 def _install_raea(data_dir, *, accept_license=None, force=False):
@@ -1353,6 +1646,8 @@ def install_bridge(data_dir, target, *, package_name=None, accept_license=None, 
         return _install_raea(data_dir, accept_license=accept_license, force=bool(force))
     if norm_target == "godot":
         return _install_godot(data_dir, accept_license=accept_license, force=bool(force))
+    if norm_target == "raysynapse":
+        return _install_raysynapse(data_dir, accept_license=accept_license, force=bool(force))
     return _install_js_packs(data_dir, norm_pkg, accept_license=accept_license, which_fn=which_fn)
 
 
@@ -1394,6 +1689,17 @@ def remove_bridge(data_dir, target, *, package_name=None, which_fn=shutil.which)
             "already_absent": not removed,
             "shared": False,
             "path": str(godot_dir),
+        }
+    if norm_target == "raysynapse":
+        shared_dir = shared_runtimes_dir(data_dir)
+        sdk_dir = shared_dir / "raysynapse" / "sdk"
+        removed = _safe_rmtree(sdk_dir)
+        return {
+            "target": "raysynapse",
+            "removed": removed,
+            "already_absent": not removed,
+            "shared": True,
+            "path": str(sdk_dir),
         }
 
     # JS packs removal
@@ -1481,6 +1787,333 @@ def generate_godot_files(project):
         "main.tscn": "\n".join(nodes) + "\n",
         "main.gd": main_gd,
     }
+
+
+def _hex_to_linear_rgb(raw_hex):
+    text = str(raw_hex or "#38bdf8").strip().lstrip("#")
+    if len(text) == 3:
+        text = "".join(ch * 2 for ch in text)
+    if len(text) != 6:
+        return [0.22, 0.74, 0.97]
+    try:
+        vals = [int(text[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
+    except ValueError:
+        return [0.22, 0.74, 0.97]
+    return [round(pow(c, 2.2), 4) for c in vals]
+
+
+def generate_raysynapse_files(project):
+    """Build a self-contained RaySynapse WebGPU 3D starter workspace from a Game Studio project."""
+    scene = next(
+        (s for s in project["scenes"] if s["id"] == project["active_scene"]),
+        project["scenes"][0],
+    )
+    entities_payload = []
+    for idx, ent in enumerate(scene.get("entities", []), start=1):
+        px, py, pz = xyz(ent.get("position", [0, 0, 0]))
+        sx, sy, sz = xyz(ent.get("size", [32, 32, 32]))
+        # Scale Game Studio scene units (~40 units/m) into realistic RaySynapse metres.
+        scale = 0.04 if project.get("mode") == "3d" else 0.025
+        mw = max(0.35, round(abs(sx) * scale, 3))
+        mh = max(0.25, round(abs(sy) * scale, 3))
+        md = max(0.35, round(abs(sz) * scale, 3))
+        mx = round(px * scale, 3)
+        my = max(mh * 0.5, round(abs(py) * scale, 3)) if project.get("mode") == "3d" else round(mh * 0.5, 3)
+        mz = round(pz * scale, 3) if project.get("mode") == "3d" else round((py - 225.0) * scale, 3)
+        kind = str(ent.get("kind", "prop"))
+        shape = str(ent.get("shape", "box"))
+        rgb = _hex_to_linear_rgb(ent.get("color", "#38bdf8"))
+        entities_payload.append(
+            {
+                "id": str(ent.get("id", f"entity-{idx}")),
+                "name": str(ent.get("name", f"Entity {idx}")),
+                "kind": kind,
+                "shape": shape,
+                "position": [mx, my, mz],
+                "size": [mw, mh, md],
+                "base": [rgb[0], rgb[1], rgb[2], 1.0],
+                "emissive": [round(rgb[0] * 1.4, 3), round(rgb[1] * 1.4, 3), round(rgb[2] * 1.4, 3)]
+                if kind in {"goal", "collectible"} or shape in {"portal", "booster"}
+                else [0.0, 0.0, 0.0],
+                "metallic": 0.65 if shape in {"vehicle", "gate", "pillar"} else 0.15,
+                "roughness": 0.25 if kind in {"player", "goal", "collectible"} else 0.55,
+            }
+        )
+
+    scene_data = {
+        "projectId": project["project_id"],
+        "projectName": project["name"],
+        "mode": project["mode"],
+        "gameplay": project.get("gameplay", "explorer"),
+        "sceneId": scene["id"],
+        "sceneName": scene["name"],
+        "entities": entities_payload,
+    }
+    scene_json = json.dumps(scene_data, indent=2, ensure_ascii=False)
+    safe_title = project["name"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    index_html = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>{safe_title} — RaySynapse WebGPU</title>
+<style>
+html, body {{ margin: 0; height: 100%; background: #080d18; color: #e2e8f0; font: 14px/1.45 system-ui, sans-serif; overflow: hidden; }}
+canvas {{ display: block; width: 100%; height: 100%; touch-action: none; outline: 0; }}
+#hud {{ position: fixed; top: 14px; left: 16px; background: rgba(10, 16, 30, 0.78); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 10px; padding: 10px 14px; pointer-events: none; backdrop-filter: blur(8px); }}
+#hud h1 {{ margin: 0 0 2px; font-size: 15px; font-weight: 700; color: #f8fafc; }}
+#hud p {{ margin: 0; font-size: 12px; color: #94a3b8; }}
+#status {{ position: fixed; left: 16px; bottom: 16px; max-width: 34rem; background: rgba(10, 16, 30, 0.85); border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 8px; padding: 8px 12px; font-size: 12.5px; }}
+</style>
+</head>
+<body>
+<canvas tabindex="0" aria-label="RaySynapse WebGPU viewport"></canvas>
+<div id="hud"><h1>{safe_title}</h1><p>RaySynapse WebGPU · WASD/Arrows move player · Q/E orbit · R reset</p></div>
+<div id="status">Checking WebGPU support…</div>
+<script type="module" src="./main.mjs"></script>
+</body>
+</html>
+"""
+
+    main_mjs = """import { checkSupport, createRenderer, RaySynapseError } from './vendor/raysynapse/dist/index.js';
+
+const canvas = document.querySelector('canvas');
+const statusEl = document.querySelector('#status');
+const setStatus = (text) => {
+  statusEl.textContent = text;
+};
+
+async function start() {
+  const support = await checkSupport();
+  if (!support.ok) {
+    setStatus(`${support.title}: ${(support.steps || []).join(' ')}`);
+    return;
+  }
+
+  setStatus('Loading RaySynapse WebGPU engine & shaders…');
+  const sceneResp = await fetch('./scene-manifest.json');
+  const sceneData = await sceneResp.json();
+
+  const renderer = await createRenderer({
+    canvas,
+    quality: 'medium',
+    lighting: { direction: [0.55, 0.85, 0.4], clear: [0.02, 0.04, 0.09, 1] },
+    onError: (err) => setStatus(`Renderer error: ${err.message}`),
+  });
+
+  // Reflective photometric arena ground
+  const floorModel = renderer.createShape('plane', {
+    width: 120,
+    height: 120,
+    material: { base: [0.04, 0.07, 0.13, 1], roughness: 0.34, metallic: 0.28 },
+  });
+  renderer.spawn(floorModel, { position: [0, 0, 0] });
+
+  renderer.addLight({ position: [5, 8, 6], intensity: [30, 25, 20], range: 36 });
+  renderer.addLight({ position: [-7, 6, -5], intensity: [14, 22, 34], range: 34 });
+
+  const spawned = [];
+  let playerObj = null;
+
+  for (const ent of sceneData.entities || []) {
+    const [w, h, d] = ent.size || [1, 1, 1];
+    const [px, py, pz] = ent.position || [0, h * 0.5, 0];
+    const material = {
+      base: ent.base || [0.22, 0.74, 0.97, 1],
+      emissive: ent.emissive || [0, 0, 0],
+      roughness: ent.roughness ?? 0.42,
+      metallic: ent.metallic ?? 0.25,
+    };
+
+    if (ent.shape === 'gate') {
+      const postW = Math.max(0.35, w * 0.12);
+      const beamH = Math.max(0.35, h * 0.14);
+      const postModel = renderer.createShape('box', { size: [postW, h, Math.max(0.4, d)], material });
+      const beamModel = renderer.createShape('box', {
+        size: [w, beamH, Math.max(0.45, d * 1.05)],
+        material: { ...material, emissive: [material.base[0] * 0.9, material.base[1] * 0.9, material.base[2] * 0.9] },
+      });
+      renderer.spawn(postModel, { position: [px - w * 0.5 + postW * 0.5, h * 0.5, pz] });
+      renderer.spawn(postModel, { position: [px + w * 0.5 - postW * 0.5, h * 0.5, pz] });
+      const topObj = renderer.spawn(beamModel, { position: [px, h - beamH * 0.5, pz] });
+      spawned.push({ ent, obj: topObj, baseY: h - beamH * 0.5 });
+      continue;
+    }
+
+    let model;
+    if (ent.shape === 'sphere') {
+      model = renderer.createShape('sphere', { radius: Math.max(w, h, d) * 0.5, material });
+    } else if (ent.shape === 'pillar' || ent.shape === 'cylinder') {
+      const rad = Math.max(w, d) * 0.45;
+      model = renderer.createShape('cylinder', { top: rad, bottom: rad, height: h, material });
+    } else if (ent.shape === 'pyramid' || ent.shape === 'cone') {
+      model = renderer.createShape('cone', { radius: Math.max(w, d) * 0.5, height: h, material });
+    } else if (ent.shape === 'portal' || ent.shape === 'torus') {
+      model = renderer.createShape('torus', { radius: Math.max(w, h) * 0.42, material });
+    } else {
+      model = renderer.createShape('box', { size: [w, h, d], material });
+    }
+    const obj = renderer.spawn(model, { position: [px, py, pz] });
+    spawned.push({ ent, obj, baseY: py });
+    if (ent.kind === 'player' && !playerObj) {
+      playerObj = obj;
+    }
+  }
+
+  const keys = new Set();
+  window.addEventListener('keydown', (e) => {
+    keys.add(e.code);
+    if (e.code === 'KeyR') orbitYaw = 0.28;
+  });
+  window.addEventListener('keyup', (e) => keys.delete(e.code));
+
+  let orbitYaw = 0.28;
+  let elapsed = 0;
+  renderer.start((dt) => {
+    elapsed += dt;
+    if (keys.has('KeyQ')) orbitYaw -= dt * 1.4;
+    if (keys.has('KeyE')) orbitYaw += dt * 1.4;
+
+    if (playerObj) {
+      const moveX = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+      const moveZ = (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) - (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0);
+      const speed = 5.5 * dt;
+      playerObj.position = [
+        playerObj.position.x + moveX * speed,
+        playerObj.position.y,
+        playerObj.position.z + moveZ * speed,
+      ];
+    }
+
+    for (const item of spawned) {
+      if (item.ent.kind === 'collectible' || item.ent.shape === 'portal') {
+        item.obj.rotation.setAxisAngle([0, 1, 0], elapsed * 1.2);
+      }
+    }
+
+    const focus = playerObj ? [playerObj.position.x, playerObj.position.y + 1.0, playerObj.position.z - 2.5] : [0, 1.5, 0];
+    const dist = 15.5;
+    renderer.camera.position = [
+      focus[0] + Math.sin(orbitYaw) * dist,
+      focus[1] + 5.6,
+      focus[2] + Math.cos(orbitYaw) * dist,
+    ];
+    renderer.camera.target = focus;
+  });
+
+  await renderer.ready;
+  setStatus(`RaySynapse WebGPU running (${spawned.length} entities · ${renderer.stats.quality} tier).`);
+}
+
+start().catch((err) => {
+  setStatus(`Startup failed: ${err instanceof RaySynapseError ? err.message : String(err)}`);
+});
+"""
+
+    serve_py = """#!/usr/bin/env python3
+\"\"\"Zero-dependency loopback HTTP server mounting the shared RaySynapse SDK without copying bytes.\"\"\"
+import http.server
+import mimetypes
+import os
+import sys
+import urllib.parse
+from pathlib import Path
+
+mimetypes.add_type("text/javascript; charset=utf-8", ".mjs")
+mimetypes.add_type("text/javascript; charset=utf-8", ".js")
+mimetypes.add_type("application/wasm", ".wasm")
+mimetypes.add_type("model/gltf-binary", ".glb")
+
+ROOT = Path(__file__).resolve().parent
+SDK_ENV = os.environ.get("RAYSYNAPSE_SDK_DIR") or __RAYSYNAPSE_SDK_DIR__
+SDK_DIR = Path(SDK_ENV).resolve() if SDK_ENV else (ROOT / "vendor" / "raysynapse").resolve()
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        super().end_headers()
+
+    def do_GET(self):
+        path_only = urllib.parse.urlsplit(self.path).path
+        if path_only == "/favicon.ico":
+            self.send_response(204)
+            self.end_headers()
+            return
+        super().do_GET()
+
+    def translate_path(self, path):
+        clean = urllib.parse.unquote(urllib.parse.urlsplit(path).path)
+        prefix = "/vendor/raysynapse/"
+        if clean.startswith(prefix):
+            rel = clean[len(prefix):].lstrip("/")
+            candidate = (SDK_DIR / rel).resolve()
+            if candidate == SDK_DIR or candidate.is_relative_to(SDK_DIR):
+                return str(candidate)
+            return str(ROOT / "__blocked__")
+        return super().translate_path(path)
+
+
+if __name__ == "__main__":
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
+    handler = lambda *a, **kw: Handler(*a, directory=str(ROOT), **kw)
+    with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as httpd:
+        print(f"Serving RaySynapse export at http://127.0.0.1:{httpd.server_address[1]}/ (SDK: {SDK_DIR})")
+        httpd.serve_forever()
+"""
+
+    pkg_json = json.dumps(
+        {
+            "name": re.sub(r"[^a-z0-9-]+", "-", project["project_id"].lower()).strip("-") or "rocko-raysynapse-game",
+            "version": "0.1.0",
+            "private": True,
+            "type": "module",
+            "scripts": {"serve": "python3 serve.py 8080"},
+        },
+        indent=2,
+    ) + "\n"
+
+    readme = (
+        f"# {project['name']} — RaySynapse WebGPU Export\n\n"
+        "Generated by **Rocko Game Studio** using the MIT-licensed **RaySynapse** WebGPU WASM engine (`georgevibing/raysynapse`).\n\n"
+        "## Play Locally (No Node.js Required)\n\n"
+        "```bash\npython3 serve.py 8080\n```\n\n"
+        "Then open `http://127.0.0.1:8080/` in Chromium, Chrome, or Edge with hardware WebGPU enabled.\n"
+    )
+
+    return {
+        "index.html": index_html,
+        "main.mjs": main_mjs,
+        "scene-manifest.json": scene_json + "\n",
+        "serve.py": serve_py.replace("__RAYSYNAPSE_SDK_DIR__", "None"),
+        "package.json": pkg_json,
+        "README.md": readme,
+    }
+
+
+def _copy_tree_no_symlinks(src_dir, dst_dir):
+    """Safely copy regular files from src_dir into dst_dir without following symlinks."""
+    src_root = validate_runtime_dir(src_dir)
+    dst_root = _ensure_safe_dir(dst_dir)
+    copied = []
+    for current, dirnames, filenames in os.walk(src_root, followlinks=False):
+        cur_path = Path(current)
+        dirnames[:] = [d for d in sorted(dirnames) if not (cur_path / d).is_symlink()]
+        rel_dir = cur_path.relative_to(src_root)
+        target_dir = dst_root / rel_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for fname in sorted(filenames):
+            src_file = cur_path / fname
+            if src_file.is_symlink() or not src_file.is_file():
+                continue
+            dst_file = target_dir / fname
+            shutil.copy2(src_file, dst_file)
+            copied.append(str(dst_file))
+    return copied
 
 
 def generate_raea_tsx(project, *, fps=30, duration_frames=90):
@@ -1670,10 +2303,82 @@ def run_bridge(
     which_fn=shutil.which,
 ):
     """Write real workspace files for target engine and execute it live."""
-    if target not in {"raea", "godot"}:
-        raise invalid("bridge_run target must be raea or godot.")
+    if target not in {"raea", "godot", "raysynapse"}:
+        raise invalid("bridge_run target must be raea, godot, or raysynapse.")
     runtime_dir = _ensure_safe_dir(app_runtime_dir(data_dir))
     env = _runtime_env(runtime_dir)
+
+    if target == "raysynapse":
+        chosen_action = action or "export_project"
+        if chosen_action not in {"export_project", "export_and_verify"}:
+            raise invalid("raysynapse bridge_run action must be export_project or export_and_verify.")
+        rs_info = _resolve_raysynapse_sdk(data_dir)
+        if rs_info is None:
+            raise StudioError(
+                412,
+                "runtime_not_installed",
+                "RaySynapse SDK is not installed. Call bridge_install(target='raysynapse', accept_license=True) first.",
+                target="raysynapse",
+            )
+        export_dir = _resolve_export_dir(data_dir, project["project_id"], "raysynapse", output_dir)
+        sdk_root = Path(rs_info["install_dir"])
+        rs_files = generate_raysynapse_files(project)
+        # Bind serve.py directly to the single shared _shared_runtimes/raysynapse/sdk install (zero duplicate SDK bytes!)
+        rs_files["serve.py"] = rs_files["serve.py"].replace(
+            'SDK_ENV = os.environ.get("RAYSYNAPSE_SDK_DIR") or None',
+            f'SDK_ENV = os.environ.get("RAYSYNAPSE_SDK_DIR") or {json.dumps(str(sdk_root))}',
+        )
+        # Clean up any legacy copied vendor/ directory from older exports so zero duplicate bytes remain
+        legacy_vendor = export_dir / "vendor"
+        if legacy_vendor.exists() and not legacy_vendor.is_symlink():
+            shutil.rmtree(legacy_vendor)
+        written_files = _write_text_files(export_dir, rs_files)
+
+        # Verify serve.py compiles cleanly and check JS syntax if a non-C: node binary is available
+        serve_path = export_dir / "serve.py"
+        compile_res = _run_subprocess(
+            [os.fspath(Path(sys.executable)), "-m", "py_compile", str(serve_path)],
+            cwd=export_dir,
+            env=env,
+            timeout=30,
+        )
+        stdout_lines = [
+            f"RaySynapse {rs_info.get('version') or ''} WebGPU workspace exported to {export_dir} (zero-copy mount: {sdk_root})"
+        ]
+        stderr_lines = [compile_res["stderr"]] if compile_res["stderr"] else []
+        rc = compile_res["returncode"]
+        node_bin = which_fn("node")
+        if node_bin and not node_bin.replace("\\", "/").lower().startswith("/mnt/c/"):
+            js_check = _run_subprocess([node_bin, "--check", str(export_dir / "main.mjs")], cwd=export_dir, env=env, timeout=20)
+            if js_check["returncode"] != 0:
+                rc = js_check["returncode"]
+                if js_check["stderr"]:
+                    stderr_lines.append(js_check["stderr"])
+            else:
+                stdout_lines.append("node --check main.mjs: OK")
+
+        index_path = export_dir / "index.html"
+        sdk_entry = sdk_root / "dist" / "index.js"
+        output_exists = index_path.is_file() and sdk_entry.is_file()
+        return {
+            "project_id": project["project_id"],
+            "revision": project["revision"],
+            "target": "raysynapse",
+            "action": chosen_action,
+            "success": rc == 0 and output_exists,
+            "returncode": rc,
+            "command": ["python3", str(serve_path), "8080"],
+            "binary_path": rs_info["path"],
+            "workspace_dir": str(export_dir),
+            "entry_path": str(export_dir / "main.mjs"),
+            "output_path": str(index_path),
+            "output_exists": output_exists,
+            "output_size_bytes": index_path.stat().st_size if index_path.is_file() else 0,
+            "output_sha256": _file_sha256(index_path) if index_path.is_file() else "",
+            "files": written_files,
+            "stdout": "\n".join(stdout_lines),
+            "stderr": "\n".join(stderr_lines),
+        }
 
     if target == "raea":
         chosen_action = action or "export_and_render"

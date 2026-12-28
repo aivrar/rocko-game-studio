@@ -1,10 +1,10 @@
 # Co-driving Rocko Game Studio
 
-Use this guide when an orchestrator or worker is asked to inspect, modify, install optional runtimes, or run live exports through Rocko Game Studio v0.3.0. The tool schemas in `rocko-app.json` define the exact accepted fields.
+Use this guide when an orchestrator or worker is asked to inspect, modify, install optional runtimes, or run live exports through Rocko Game Studio v0.3.2. The tool schemas in `rocko-app.json` define the exact accepted fields.
 
 ## Start with a read
 
-Call `runtime_status`, then `project_list`. Use `project_get` to load the target project's complete current state before proposing edits. Record its `revision`, active scene, script hashes, and asset IDs. If there is no project, use `project_create` with a clear name, a unique `project_id`, and one of the supported templates (`phaser_2d`, `threejs_3d`, `playcanvas_3d`, `godot_bridge`, or `gelatin_3d`).
+Call `runtime_status`, then `project_list`. Use `project_get` to load the target project's complete current state before proposing edits. Record its `revision`, active scene, script hashes, and asset IDs. If there is no project, use `project_create` with a clear name, a unique `project_id`, and one of the supported templates (`phaser_2d`, `threejs_3d`, `playcanvas_3d`, `godot_bridge`, `gelatin_3d`, or `raysynapse_3d`).
 
 `gelatin_3d` is a 3D explorer starter named for Gelatin, Ian Cadle's MIT-licensed, zero-dependency WebGPU/WebGL2/WASM 3D engine for AI agents. Use Studio's headless playtest, portable Canvas HTML5 export, or install the `gelatin` JS pack via `bridge_install`. [IanCadle/Gelatin](https://github.com/IanCadle/Gelatin)
 
@@ -44,6 +44,11 @@ When the user explicitly asks to install or run an optional engine or JS pack:
   - Install with `bridge_install(target="godot", accept_license=True)`: downloads the latest `Godot_v*_linux.x86_64.zip` from GitHub releases into `<data_dir>/runtime/godot/`, verifies SHA-256 or `SHA512-SUMS.txt` when present, extracts `bin/godot4`, verifies `--version`, and writes `install.json`.
   - Execute live with `bridge_run(project_id=..., target="godot", action="export_and_verify")`: writes `project.godot`, `main.tscn`, and `main.gd` to `<data_dir>/exports/<project_id>/godot/` and runs `godot4 --headless --path <dir> --quit`, returning real `stdout`, `stderr`, and `returncode`.
   - Remove with `bridge_remove(target="godot")`.
+
+- **RaySynapse WebGPU 3D Engine (`georgevibing/raysynapse`, `MIT`):**
+  - Install with `bridge_install(target="raysynapse", accept_license=True)`: downloads the ~5.1 MB prebuilt WebGPU WASM SDK (`raysynapse-*-npm.tgz`) into shared `<shared_runtimes>/raysynapse/sdk/`, verifies SHA-256 strictly against upstream `SHA256SUMS.txt`, extracts ESM modules + WASM + offline agent docs, and writes atomic `install.json` (no C++ compiler or `npm` required).
+  - Execute live with `bridge_run(project_id=..., target="raysynapse", action="export_project")`: writes a lightweight (~12 KB) WebGPU 3D workspace (`index.html`, `main.mjs`, `scene-manifest.json`, zero-Node `serve.py`) that mounts the shared SDK directly with zero per-export duplication.
+  - Remove with `bridge_remove(target="raysynapse")` (preserves sibling `<shared_runtimes>/raysynapse/viewer/` installed by Rocko 3D Studio).
 
 - **JS Engine Packs (`three`, `playcanvas`, `phaser`, `rapier`, `gelatin`, `rigby2d`, or `"all"`):**
   - Install with `bridge_install(target="js_pack", package_name="three", accept_license=True)` (or `package_name="all"`). Runs real `npm install --prefix <data_dir>/runtime --cache <data_dir>/runtime/.npm-cache --no-audit --no-fund <pkg>` strictly off C:.

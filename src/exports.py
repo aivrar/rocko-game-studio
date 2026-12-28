@@ -13,8 +13,12 @@ from pathlib import Path
 from .bridges import (
     RAEA_LICENSE,
     RAEA_REPO as RAEA_SOURCE,
+    RAYSYNAPSE_LICENSE,
+    RAYSYNAPSE_REPO as RAYSYNAPSE_SOURCE,
     _resolve_raea_binary,
+    _resolve_raysynapse_sdk,
     generate_godot_files,
+    generate_raysynapse_files,
     probe_bridges_and_packs,
 )
 from .engine import script_issue, xyz
@@ -51,8 +55,8 @@ def bridge_status(root, data_dir=None):
 
 
 def bridge_plan(project, target, output_dir, data_dir=None):
-    if target not in {"godot", "unity", "unreal", "unity_mcp", "unreal_mcp", "raea"}:
-        raise StudioError(400, "invalid_argument", "Choose Godot, Unity, Unreal or Raea.")
+    if target not in {"godot", "unity", "unreal", "unity_mcp", "unreal_mcp", "raea", "raysynapse"}:
+        raise StudioError(400, "invalid_argument", "Choose Godot, Unity, Unreal, Raea, or RaySynapse.")
     engine = target.removesuffix("_mcp")
     plan = {"target": target, "engine": engine, "project_id": project["project_id"], "revision": project["revision"],
             "output_dir": str(output_dir) if output_dir else None, "files": {}, "steps": []}
@@ -61,6 +65,23 @@ def bridge_plan(project, target, output_dir, data_dir=None):
         plan["steps"] = [
             "Review the starter files.",
             "Install Godot 4 via bridge_install(target='godot') and run bridge_run(target='godot', action='export_and_verify'), or copy the files into a Godot 4 project.",
+        ]
+    elif engine == "raysynapse":
+        effective_data_dir = Path(data_dir) if data_dir is not None else (APP_ROOT / "data")
+        rs_info = _resolve_raysynapse_sdk(effective_data_dir)
+        plan["files"] = generate_raysynapse_files(project)
+        plan.update(
+            ready=rs_info is not None,
+            path=rs_info["path"] if rs_info else None,
+            version=rs_info["version"] if rs_info else None,
+            source=RAYSYNAPSE_SOURCE,
+            license=RAYSYNAPSE_LICENSE,
+            bundled=False,
+        )
+        plan["steps"] = [
+            "Install the shared RaySynapse WebGPU SDK via bridge_install(target='raysynapse', accept_license=True).",
+            "Run bridge_run(project_id=..., target='raysynapse', action='export_project') to generate a self-contained WebGPU workspace.",
+            "Serve locally with python3 serve.py 8080 and open http://127.0.0.1:8080/ in a WebGPU browser.",
         ]
     else:
         if engine == "raea":

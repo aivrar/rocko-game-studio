@@ -2,8 +2,8 @@
   "schema_version": 1,
   "app_id": "rocko-game-studio",
   "name": "Rocko Game Studio",
-  "description": "Co-driven 2D and 3D game workbench with portable Canvas exports and 1-click install/live run bridges for Raea, Godot 4, and JS engine packs.",
-  "version": "0.3.1",
+  "description": "Co-driven 2D and 3D game workbench with portable Canvas exports and 1-click install/live run bridges for Raea, Godot 4, RaySynapse WebGPU, and JS engine packs.",
+  "version": "0.3.2",
   "tier": 2,
   "isolate_from_shared": true,
   "uses_rocko_components": [],
@@ -1620,7 +1620,7 @@
     },
     {
       "name": "bridge_install",
-      "description": "Install optional local runtimes (raea into shared runtimes with FSL-1.1-ALv2 acceptance and SHA-256 check, godot 4 into app runtime, or JS engine packs via npm).",
+      "description": "Install optional local runtimes (raea or raysynapse into shared runtimes with SHA-256 check, godot 4 into app runtime, or JS engine packs).",
       "handler": "python",
       "permissions": [
         "data.read",
@@ -1632,7 +1632,7 @@
         "properties": {
           "target": {
             "type": "string",
-            "enum": ["raea", "godot", "js_pack", "three", "playcanvas", "phaser", "rapier", "gelatin", "rigby2d"]
+            "enum": ["raea", "godot", "raysynapse", "js_pack", "three", "playcanvas", "phaser", "rapier", "gelatin", "rigby2d"]
           },
           "package_name": {
             "type": "string",
@@ -1679,7 +1679,7 @@
     },
     {
       "name": "bridge_remove",
-      "description": "Remove an installed optional runtime (raea from shared runtimes, godot from app runtime, or JS engine packs).",
+      "description": "Remove an installed optional runtime (raea or raysynapse from shared runtimes, godot from app runtime, or JS engine packs).",
       "handler": "python",
       "permissions": [
         "data.read",
@@ -1690,7 +1690,7 @@
         "properties": {
           "target": {
             "type": "string",
-            "enum": ["raea", "godot", "js_pack", "three", "playcanvas", "phaser", "rapier", "gelatin", "rigby2d"]
+            "enum": ["raea", "godot", "raysynapse", "js_pack", "three", "playcanvas", "phaser", "rapier", "gelatin", "rigby2d"]
           },
           "package_name": {
             "type": "string",
@@ -1720,7 +1720,7 @@
     },
     {
       "name": "bridge_run",
-      "description": "Export a project workspace and run an installed engine live (raea render/check or godot4 headless verify), returning real outputs and logs.",
+      "description": "Export a project workspace and run an installed engine live (raea render/check, godot4 headless verify, or raysynapse WebGPU export), returning real outputs and logs.",
       "handler": "python",
       "permissions": [
         "data.read",
@@ -1732,8 +1732,8 @@
         "type": "object",
         "properties": {
           "project_id": { "type": "string" },
-          "target": { "type": "string", "enum": ["raea", "godot"] },
-          "action": { "type": "string", "enum": ["export_and_render", "check", "export_and_verify"] },
+          "target": { "type": "string", "enum": ["raea", "godot", "raysynapse"] },
+          "action": { "type": "string", "enum": ["export_and_render", "check", "export_and_verify", "export_project"] },
           "expected_revision": { "type": "integer" },
           "output_dir": { "type": "string" },
           "output_file": { "type": "string" },
