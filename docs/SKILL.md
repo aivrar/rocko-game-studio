@@ -1,6 +1,6 @@
 # Co-driving Rocko Game Studio
 
-Use this guide when an orchestrator or worker is asked to inspect or modify a project through Rocko Game Studio v0.2.0. The tool schemas in `rocko-app.json` define the exact accepted fields.
+Use this guide when an orchestrator or worker is asked to inspect or modify a project through Rocko Game Studio v0.2.1. The tool schemas in `rocko-app.json` define the exact accepted fields.
 
 ## Start with a read
 
