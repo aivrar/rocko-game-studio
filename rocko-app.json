@@ -3,7 +3,7 @@
   "app_id": "rocko-game-studio",
   "name": "Rocko Game Studio",
   "description": "Co-driven 2D and 3D game workbench with playable portable Canvas exports.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "tier": 2,
   "isolate_from_shared": true,
   "uses_rocko_components": [],

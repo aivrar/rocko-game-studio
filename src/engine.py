@@ -87,16 +87,39 @@ def new_project(project_id, name, template_id, root, mode=None):
             ledge.update(size=[100, 18, 32], physics=ground["physics"])
             entities.append(ledge)
     elif gameplay in {"explorer", "sandbox"}:
-        entities[0]["position"] = [0, 0, 100]
-        entities[1]["position"] = [110, 0, -190]
-        for index in range(4):
-            cube = make_entity(f"cube-{index}", "Cube", [index * 65 - 90, 0, -60 - index * 35], "#818cf8")
-            if gameplay == "sandbox":
-                cube.update(
-                    velocity=[(index - 1) * 18, 0, 12 - index * 7],
+        entities[0].update(
+            name="Valkyrie Hyper-Racer", position=[0, 16, 155], size=[52, 26, 82],
+            color="#38bdf8", shape="vehicle",
+        )
+        entities[1].update(
+            name="Warp Core Portal", position=[0, 72, -210], size=[132, 142, 30],
+            color="#34d399", shape="portal",
+        )
+        showcase_props = [
+            ("gate-start", "Circuit Start Gantry", [0, 58, 88], [176, 116, 24], "#22d3ee", "prop", "gate"),
+            ("gate-mid", "Apex Plasma Arch", [0, 62, -48], [186, 124, 24], "#a855f7", "prop", "gate"),
+            ("booster-1", "Boost Pad Alpha", [0, 3, 36], [46, 6, 62], "#06b6d4", "prop", "booster"),
+            ("booster-2", "Boost Pad Beta", [46, 3, -98], [44, 6, 62], "#f59e0b", "prop", "booster"),
+            ("pylon-fl", "Canyon Pylon NW", [-146, 64, 132], [40, 128, 40], "#0ea5e9", "prop", "pillar"),
+            ("pylon-fr", "Canyon Pylon NE", [146, 64, 132], [40, 128, 40], "#0ea5e9", "prop", "pillar"),
+            ("pylon-ml", "Relay Spire W", [-168, 78, -8], [46, 156, 46], "#6366f1", "prop", "pillar"),
+            ("pylon-mr", "Relay Spire E", [168, 78, -8], [46, 156, 46], "#6366f1", "prop", "pillar"),
+            ("citadel-l", "Citadel Monolith W", [-235, 105, -180], [82, 210, 82], "#1e293b", "prop", "box"),
+            ("citadel-r", "Citadel Monolith E", [235, 105, -180], [82, 210, 82], "#1e293b", "prop", "box"),
+            ("crystal-1", "Aether Crystal Alpha", [68, 38, 66], [36, 58, 36], "#facc15", "collectible", "pyramid"),
+            ("crystal-2", "Aether Crystal Beta", [-74, 42, -24], [36, 58, 36], "#22d3ee", "collectible", "pyramid"),
+            ("drone-1", "Sentinel Drone A", [56, 52, 18], [38, 34, 38], "#fb7185", "enemy", "sphere"),
+            ("drone-2", "Sentinel Drone B", [-58, 58, -94], [38, 34, 38], "#f97316", "enemy", "sphere"),
+        ]
+        for index, (eid, ename, pos, sz, col, kind, shape) in enumerate(showcase_props):
+            ent = make_entity(eid, ename, pos, col, kind)
+            ent.update(size=sz, shape=shape)
+            if gameplay == "sandbox" and index >= 10:
+                ent.update(
+                    velocity=[(index - 11) * 18, 0, 12 - (index - 10) * 7],
                     physics={"body_type": "dynamic", "collider": {"shape": "box"}, "restitution": 0.65},
                 )
-            entities.append(cube)
+            entities.append(ent)
     return {
         "id": project_id, "project_id": project_id, "name": name, "root": str(root) if root else None,
         "template": template_id, "mode": mode, "gameplay": gameplay, "license": "MIT", "revision": 1,

@@ -34,7 +34,7 @@ class GameStudioTests(unittest.TestCase):
     def test_manifest_is_strict_and_complete(self):
         manifest = APP.MANIFEST
         self.assertEqual(manifest["app_id"], "rocko-game-studio")
-        self.assertEqual(manifest["version"], "0.2.1")
+        self.assertEqual(manifest["version"], "0.2.2")
         tools = {entry["name"]: entry for entry in manifest["tools"]}
         self.assertEqual(len(tools), 14)
         forbidden = {"minLength", "maxLength", "minItems", "maxItems", "pattern"}
@@ -124,7 +124,7 @@ class GameStudioTests(unittest.TestCase):
         self.assertTrue(unlocked["ok"])
         status = self.call("runtime_status")
         self.assertTrue(status["ok"])
-        self.assertEqual(status["version"], "0.2.1")
+        self.assertEqual(status["version"], "0.2.2")
 
     def test_gelatin_template_playtest_preflight_and_export(self):
         templates = [

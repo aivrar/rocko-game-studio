@@ -350,14 +350,14 @@ function normalizeProject(raw, topResponse = {}) {
 const state = {
   hostConnected: false,
   projects: [],
-  activeProject: createStarterProject('platformer_2d'),
-  activeSceneId: 'level_1',
-  selectedEntityId: 'hero',
-  selectedScriptName: 'player_controller.js',
+  activeProject: createStarterProject('explorer_3d'),
+  activeSceneId: 'neon_canyon_3d',
+  selectedEntityId: 'hero_racer',
+  selectedScriptName: 'explorer_3d.js',
   lastSfxPreset: 'coin',
   bridgeStatus: null,
   runtimeStatus: null,
-  sessionState: { actor: 'human', active_scene: 'level_1' },
+  sessionState: { actor: 'human', active_scene: 'neon_canyon_3d' },
   logs: [],
 };
 
@@ -655,6 +655,9 @@ function applyProjectToUI(project, keepPlaying = false) {
     runtime.loadScene(scene, false);
     runtime.selectedEntityId = state.selectedEntityId;
   }
+  dom.hudMode.textContent = `${runtime.mode.toUpperCase()} ${runtime.state.toUpperCase()}`;
+  dom.hudEntities.textContent = `${scene?.entities?.length || 0} Entities`;
+  dom.hudScore.textContent = `Score: ${runtime.score}`;
 
   renderProjectSwitcher();
   renderSceneSelect();

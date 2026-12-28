@@ -667,108 +667,366 @@ export function createStarterProject(templateKey = 'platformer_2d', customName =
   if (meta.key === 'explorer_3d' || meta.key === 'godot_bridge') {
     return {
       project_id: `local_${meta.key}`,
-      name: customName || (meta.key === 'godot_bridge' ? 'Godot Bridge World' : 'Sky Citadel 3D'),
+      name: customName || (meta.key === 'godot_bridge' ? 'Godot Bridge World' : 'Neon Canyon Circuit'),
       template: meta.backend_template,
       engine_mode: '3d',
       genre: 'explorer_3d',
       revision: 1,
       scenes: [
         {
-          scene_id: 'citadel_3d',
-          name: 'Sky Citadel',
+          scene_id: 'neon_canyon_3d',
+          name: 'Neon Canyon Circuit',
           genre: 'explorer_3d',
           gravity: 24,
-          background: '#08101e',
+          background: '#060c1a',
           entities: [
             makeEntity({
-              id: 'hero_3d',
-              name: 'Explorer Bot',
+              id: 'hero_racer',
+              name: 'Valkyrie Hyper-Racer',
               role: 'player',
-              shape: 'box',
+              shape: 'vehicle',
               color: '#38bdf8',
               x: 0,
-              y: 24,
-              z: 140,
-              w: 36,
-              h: 48,
-              d: 36,
+              y: 16,
+              z: 158,
+              w: 52,
+              h: 26,
+              d: 82,
               physics: { body_type: 'dynamic', collider: 'capsule', mass: 1 },
               rig: { preset: 'humanoid', clip: 'idle' },
               vfx_preset: 'scifi_03',
               script: 'explorer_3d.js',
             }),
             makeEntity({
-              id: 'monolith_1',
-              name: 'Obsidian Monolith',
+              id: 'rival_racer',
+              name: 'Crimson Interceptor',
+              role: 'enemy',
+              shape: 'vehicle',
+              color: '#f43f5e',
+              x: -64,
+              y: 16,
+              z: 36,
+              w: 48,
+              h: 24,
+              d: 76,
+              physics: { body_type: 'kinematic', collider: 'box' },
+              patrol: { axis: 'z', min: -120, max: 95, speed: 68 },
+              vfx_preset: 'combat_01',
+            }),
+            makeEntity({
+              id: 'gate_start',
+              name: 'Circuit Start Gantry',
+              role: 'prop',
+              shape: 'gate',
+              color: '#22d3ee',
+              x: 0,
+              y: 58,
+              z: 88,
+              w: 176,
+              h: 116,
+              d: 24,
+              physics: { body_type: 'static', collider: 'box' },
+            }),
+            makeEntity({
+              id: 'gate_mid',
+              name: 'Apex Plasma Arch',
+              role: 'prop',
+              shape: 'gate',
+              color: '#a855f7',
+              x: 0,
+              y: 62,
+              z: -48,
+              w: 186,
+              h: 124,
+              d: 24,
+              physics: { body_type: 'static', collider: 'box' },
+            }),
+            makeEntity({
+              id: 'warp_core_goal',
+              name: 'Warp Core Portal',
+              role: 'goal',
+              shape: 'portal',
+              color: '#34d399',
+              x: 0,
+              y: 72,
+              z: -210,
+              w: 132,
+              h: 142,
+              d: 30,
+              physics: { body_type: 'static', collider: 'box', sensor: true },
+              vfx_preset: 'magic_07',
+            }),
+            makeEntity({
+              id: 'booster_1',
+              name: 'Boost Pad Alpha',
+              role: 'prop',
+              shape: 'booster',
+              color: '#06b6d4',
+              x: 0,
+              y: 3,
+              z: 36,
+              w: 46,
+              h: 6,
+              d: 62,
+              physics: { body_type: 'static', collider: 'box', sensor: true },
+            }),
+            makeEntity({
+              id: 'booster_2',
+              name: 'Boost Pad Beta',
+              role: 'prop',
+              shape: 'booster',
+              color: '#f59e0b',
+              x: 46,
+              y: 3,
+              z: -98,
+              w: 44,
+              h: 6,
+              d: 62,
+              physics: { body_type: 'static', collider: 'box', sensor: true },
+            }),
+            makeEntity({
+              id: 'booster_3',
+              name: 'Boost Pad Gamma',
+              role: 'prop',
+              shape: 'booster',
+              color: '#22d3ee',
+              x: -44,
+              y: 3,
+              z: -152,
+              w: 44,
+              h: 6,
+              d: 58,
+              physics: { body_type: 'static', collider: 'box', sensor: true },
+            }),
+            makeEntity({
+              id: 'pylon_fl',
+              name: 'Canyon Pylon NW',
+              role: 'prop',
+              shape: 'pillar',
+              color: '#0ea5e9',
+              x: -146,
+              y: 64,
+              z: 132,
+              w: 40,
+              h: 128,
+              d: 40,
+              physics: { body_type: 'static', collider: 'box' },
+            }),
+            makeEntity({
+              id: 'pylon_fr',
+              name: 'Canyon Pylon NE',
+              role: 'prop',
+              shape: 'pillar',
+              color: '#0ea5e9',
+              x: 146,
+              y: 64,
+              z: 132,
+              w: 40,
+              h: 128,
+              d: 40,
+              physics: { body_type: 'static', collider: 'box' },
+            }),
+            makeEntity({
+              id: 'pylon_ml',
+              name: 'Relay Spire W',
+              role: 'prop',
+              shape: 'pillar',
+              color: '#6366f1',
+              x: -168,
+              y: 78,
+              z: -8,
+              w: 46,
+              h: 156,
+              d: 46,
+              physics: { body_type: 'static', collider: 'box' },
+            }),
+            makeEntity({
+              id: 'pylon_mr',
+              name: 'Relay Spire E',
+              role: 'prop',
+              shape: 'pillar',
+              color: '#6366f1',
+              x: 168,
+              y: 78,
+              z: -8,
+              w: 46,
+              h: 156,
+              d: 46,
+              physics: { body_type: 'static', collider: 'box' },
+            }),
+            makeEntity({
+              id: 'pylon_bl',
+              name: 'Sanctum Obelisk W',
+              role: 'prop',
+              shape: 'pillar',
+              color: '#8b5cf6',
+              x: -158,
+              y: 86,
+              z: -142,
+              w: 48,
+              h: 172,
+              d: 48,
+              physics: { body_type: 'static', collider: 'box' },
+            }),
+            makeEntity({
+              id: 'pylon_br',
+              name: 'Sanctum Obelisk E',
+              role: 'prop',
+              shape: 'pillar',
+              color: '#8b5cf6',
+              x: 158,
+              y: 86,
+              z: -142,
+              w: 48,
+              h: 172,
+              d: 48,
+              physics: { body_type: 'static', collider: 'box' },
+            }),
+            makeEntity({
+              id: 'citadel_tower_l',
+              name: 'Citadel Megastructure W',
               role: 'prop',
               shape: 'box',
-              color: '#6366f1',
-              x: -140,
-              y: 55,
-              z: -40,
-              w: 64,
-              h: 110,
-              d: 64,
+              color: '#1e293b',
+              x: -240,
+              y: 105,
+              z: -185,
+              w: 84,
+              h: 210,
+              d: 84,
+              physics: { body_type: 'static', collider: 'box' },
+            }),
+            makeEntity({
+              id: 'citadel_tower_r',
+              name: 'Citadel Megastructure E',
+              role: 'prop',
+              shape: 'box',
+              color: '#1e293b',
+              x: 240,
+              y: 105,
+              z: -185,
+              w: 84,
+              h: 210,
+              d: 84,
               physics: { body_type: 'static', collider: 'box' },
             }),
             makeEntity({
               id: 'crystal_1',
-              name: 'Aether Crystal',
+              name: 'Aether Crystal Alpha',
               role: 'collectible',
               shape: 'pyramid',
               color: '#facc15',
-              x: 130,
-              y: 42,
-              z: -30,
-              w: 48,
-              h: 72,
-              d: 48,
+              x: 68,
+              y: 38,
+              z: 66,
+              w: 36,
+              h: 58,
+              d: 36,
               physics: { body_type: 'kinematic', collider: 'sphere', sensor: true },
               vfx_preset: 'magic_04',
             }),
             makeEntity({
-              id: 'pillar_3d',
-              name: 'Relay Tower',
+              id: 'crystal_2',
+              name: 'Aether Crystal Beta',
+              role: 'collectible',
+              shape: 'pyramid',
+              color: '#22d3ee',
+              x: -74,
+              y: 42,
+              z: -24,
+              w: 36,
+              h: 58,
+              d: 36,
+              physics: { body_type: 'kinematic', collider: 'sphere', sensor: true },
+              vfx_preset: 'magic_01',
+            }),
+            makeEntity({
+              id: 'crystal_3',
+              name: 'Aether Crystal Gamma',
+              role: 'collectible',
+              shape: 'pyramid',
+              color: '#f472b6',
+              x: 78,
+              y: 44,
+              z: -116,
+              w: 38,
+              h: 62,
+              d: 38,
+              physics: { body_type: 'kinematic', collider: 'sphere', sensor: true },
+              vfx_preset: 'magic_02',
+            }),
+            makeEntity({
+              id: 'crystal_4',
+              name: 'Aether Crystal Apex',
+              role: 'collectible',
+              shape: 'pyramid',
+              color: '#34d399',
+              x: 0,
+              y: 46,
+              z: -146,
+              w: 40,
+              h: 64,
+              d: 40,
+              physics: { body_type: 'kinematic', collider: 'sphere', sensor: true },
+              vfx_preset: 'magic_05',
+            }),
+            makeEntity({
+              id: 'patrol_drone_1',
+              name: 'Sentinel Drone A',
+              role: 'enemy',
+              shape: 'sphere',
+              color: '#fb7185',
+              x: 56,
+              y: 52,
+              z: 18,
+              w: 38,
+              h: 34,
+              d: 38,
+              physics: { body_type: 'kinematic', collider: 'sphere' },
+              patrol: { axis: 'x', min: -92, max: 92, speed: 62 },
+            }),
+            makeEntity({
+              id: 'patrol_drone_2',
+              name: 'Sentinel Drone B',
+              role: 'enemy',
+              shape: 'sphere',
+              color: '#f97316',
+              x: -58,
+              y: 58,
+              z: -94,
+              w: 38,
+              h: 34,
+              d: 38,
+              physics: { body_type: 'kinematic', collider: 'sphere' },
+              patrol: { axis: 'x', min: -102, max: 102, speed: 74 },
+            }),
+            makeEntity({
+              id: 'beacon_pit_l',
+              name: 'Start Beacon L',
               role: 'prop',
               shape: 'pillar',
-              color: '#34d399',
-              x: 165,
-              y: 65,
-              z: 110,
-              w: 44,
-              h: 130,
-              d: 44,
+              color: '#f97316',
+              x: -106,
+              y: 36,
+              z: 178,
+              w: 26,
+              h: 72,
+              d: 26,
               physics: { body_type: 'static', collider: 'box' },
             }),
             makeEntity({
-              id: 'orb_3d',
-              name: 'Sentinel Core',
-              role: 'enemy',
-              shape: 'sphere',
-              color: '#f43f5e',
-              x: -115,
-              y: 44,
-              z: 95,
-              w: 46,
-              h: 46,
-              d: 46,
-              physics: { body_type: 'kinematic', collider: 'sphere' },
-              patrol: { axis: 'x', min: -160, max: -40, speed: 65 },
-            }),
-            makeEntity({
-              id: 'portal_3d',
-              name: 'Warp Gate',
-              role: 'goal',
-              shape: 'portal',
-              color: '#22d3ee',
-              x: 0,
-              y: 56,
-              z: -165,
-              w: 84,
-              h: 96,
+              id: 'beacon_pit_r',
+              name: 'Start Beacon R',
+              role: 'prop',
+              shape: 'pillar',
+              color: '#f97316',
+              x: 106,
+              y: 36,
+              z: 178,
+              w: 26,
+              h: 72,
               d: 26,
-              physics: { body_type: 'static', collider: 'box', sensor: true },
-              vfx_preset: 'magic_07',
+              physics: { body_type: 'static', collider: 'box' },
             }),
           ],
         },
@@ -778,12 +1036,13 @@ export function createStarterProject(templateKey = 'platformer_2d', customName =
           name: 'explorer_3d.js',
           sha256: '',
           content:
-            '// 3D Explorer Movement & Orbit Config\nexport const explorer = { speed: 155, jumpImpulse: 220, cameraDistance: 460 };\n',
+            '// Neon Canyon Circuit — Hyper-Racer Physics & Orbit Config\nexport const circuit = { speed: 185, boostMultiplier: 1.55, jumpImpulse: 225, cameraDistance: 455 };\n',
         },
       ],
       assets: [
-        { id: 'ast_3d_1', name: 'explorer_bot.glb', kind: 'glb_mesh', source_path: '/mnt/e/Rocko3D/explorer_bot.glb' },
-        { id: 'ast_3d_2', name: 'citadel_pad.midi', kind: 'midi_track', source_path: '/mnt/e/RockoDAW/citadel_pad.mid' },
+        { id: 'ast_3d_1', name: 'valkyrie_racer.glb', kind: 'glb_mesh', source_path: '/mnt/e/Rocko3D/valkyrie_racer.glb' },
+        { id: 'ast_3d_2', name: 'neon_canyon_synth.midi', kind: 'midi_track', source_path: '/mnt/e/RockoDAW/neon_canyon_synth.mid' },
+        { id: 'ast_3d_3', name: 'plasma_afterburner.wav', kind: 'wav_audio', source_path: 'procedural://jsfxr/powerup' },
       ],
     };
   }
@@ -1237,94 +1496,332 @@ function shadeColor(hex, intensity) {
   return `rgb(${Math.min(255, Math.round(r * k))}, ${Math.min(255, Math.round(g * k))}, ${Math.min(255, Math.round(b * k))})`;
 }
 
-function build3DMesh(ent) {
-  const hw = (ent.w || 40) * 0.5;
-  const hh = (ent.h || 40) * 0.5;
-  const hd = (ent.d || ent.w || 40) * 0.5;
-  const shape = ent.shape || 'box';
+function mixRgb(a, b, t) {
+  const k = Math.max(0, Math.min(1, t));
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * k),
+    Math.round(a[1] + (b[1] - a[1]) * k),
+    Math.round(a[2] + (b[2] - a[2]) * k),
+  ];
+}
 
-  if (shape === 'pyramid') {
-    const verts = [
-      [-hw, -hh, -hd],
-      [hw, -hh, -hd],
-      [hw, -hh, hd],
-      [-hw, -hh, hd],
-      [0, hh, 0],
-    ];
-    const faces = [
-      [0, 1, 2, 3],
-      [0, 4, 1],
-      [1, 4, 2],
-      [2, 4, 3],
-      [3, 4, 0],
-    ];
-    return { verts, faces };
-  }
+function rgbCss(rgb, alpha = 1) {
+  if (alpha >= 0.995) return `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+  return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha.toFixed(3)})`;
+}
 
-  if (shape === 'sphere') {
-    const verts = [
-      [0, hh, 0],
-      [hw, 0, 0],
-      [0, 0, hd],
-      [-hw, 0, 0],
-      [0, 0, -hd],
-      [0, -hh, 0],
-    ];
-    const faces = [
-      [0, 2, 1],
-      [0, 3, 2],
-      [0, 4, 3],
-      [0, 1, 4],
-      [5, 1, 2],
-      [5, 2, 3],
-      [5, 3, 4],
-      [5, 4, 1],
-    ];
-    return { verts, faces };
-  }
-
-  if (shape === 'pillar') {
-    const sides = 6;
-    const verts = [];
-    for (let i = 0; i < sides; i += 1) {
-      const a = (i / sides) * Math.PI * 2;
-      verts.push([Math.cos(a) * hw, -hh, Math.sin(a) * hd]);
-    }
-    for (let i = 0; i < sides; i += 1) {
-      const a = (i / sides) * Math.PI * 2;
-      verts.push([Math.cos(a) * hw, hh, Math.sin(a) * hd]);
-    }
-    const faces = [];
-    const topFace = [];
-    for (let i = 0; i < sides; i += 1) {
-      const n = (i + 1) % sides;
-      faces.push([i, n, n + sides, i + sides]);
-      topFace.push(sides + i);
-    }
-    faces.push(topFace.reverse());
-    return { verts, faces };
-  }
-
-  // Default box / portal frame
+function makeBoxPart(cx, cy, cz, w, h, d, color, opts = {}) {
+  const hw = w * 0.5;
+  const hh = h * 0.5;
+  const hd = d * 0.5;
   const verts = [
-    [-hw, -hh, -hd],
-    [hw, -hh, -hd],
-    [hw, hh, -hd],
-    [-hw, hh, -hd],
-    [-hw, -hh, hd],
-    [hw, -hh, hd],
-    [hw, hh, hd],
-    [-hw, hh, hd],
+    [cx - hw, cy - hh, cz - hd],
+    [cx + hw, cy - hh, cz - hd],
+    [cx + hw, cy + hh, cz - hd],
+    [cx - hw, cy + hh, cz - hd],
+    [cx - hw, cy - hh, cz + hd],
+    [cx + hw, cy - hh, cz + hd],
+    [cx + hw, cy + hh, cz + hd],
+    [cx - hw, cy + hh, cz + hd],
   ];
   const faces = [
-    [4, 5, 6, 7], // front
-    [1, 0, 3, 2], // back
-    [0, 4, 7, 3], // left
-    [5, 1, 2, 6], // right
-    [3, 7, 6, 2], // top
-    [0, 1, 5, 4], // bottom
+    [4, 5, 6, 7],
+    [1, 0, 3, 2],
+    [0, 4, 7, 3],
+    [5, 1, 2, 6],
+    [3, 7, 6, 2],
+    [0, 1, 5, 4],
   ];
-  return { verts, faces };
+  return { center: [cx, cy, cz], verts, faces, color, ...opts };
+}
+
+function makeTaperedPart(cx, cy, cz, bw, bd, tw, td, h, color, opts = {}) {
+  const hh = h * 0.5;
+  const verts = [
+    [cx - bw * 0.5, cy - hh, cz - bd * 0.5],
+    [cx + bw * 0.5, cy - hh, cz - bd * 0.5],
+    [cx + bw * 0.5, cy - hh, cz + bd * 0.5],
+    [cx - bw * 0.5, cy - hh, cz + bd * 0.5],
+    [cx - tw * 0.5, cy + hh, cz - td * 0.5],
+    [cx + tw * 0.5, cy + hh, cz - td * 0.5],
+    [cx + tw * 0.5, cy + hh, cz + td * 0.5],
+    [cx - tw * 0.5, cy + hh, cz + td * 0.5],
+  ];
+  const faces = [
+    [3, 2, 6, 7],
+    [1, 0, 4, 5],
+    [0, 3, 7, 4],
+    [2, 1, 5, 6],
+    [4, 7, 6, 5],
+    [0, 1, 2, 3],
+  ];
+  return { center: [cx, cy, cz], verts, faces, color, ...opts };
+}
+
+function makePrismPart(cx, cy, cz, rBot, rTop, h, sides, color, opts = {}) {
+  const hh = h * 0.5;
+  const verts = [];
+  for (let i = 0; i < sides; i += 1) {
+    const a = (i / sides) * Math.PI * 2 + Math.PI / sides;
+    verts.push([cx + Math.cos(a) * rBot, cy - hh, cz + Math.sin(a) * rBot]);
+  }
+  for (let i = 0; i < sides; i += 1) {
+    const a = (i / sides) * Math.PI * 2 + Math.PI / sides;
+    verts.push([cx + Math.cos(a) * rTop, cy + hh, cz + Math.sin(a) * rTop]);
+  }
+  const faces = [];
+  const topFace = [];
+  const botFace = [];
+  for (let i = 0; i < sides; i += 1) {
+    const n = (i + 1) % sides;
+    faces.push([i, n, n + sides, i + sides]);
+    topFace.push(sides + i);
+    botFace.push(sides - 1 - i);
+  }
+  faces.push(topFace);
+  faces.push(botFace);
+  return { center: [cx, cy, cz], verts, faces, color, ...opts };
+}
+
+function makeWedgePart(cx, cy, cz, w, h, d, color, opts = {}) {
+  // Aero nose wedge pointing toward -Z (forward into circuit)
+  const hw = w * 0.5;
+  const hh = h * 0.5;
+  const hd = d * 0.5;
+  const nw = hw * 0.24;
+  const nh = hh * 0.18;
+  const verts = [
+    [cx - hw, cy - hh, cz + hd],
+    [cx + hw, cy - hh, cz + hd],
+    [cx + hw * 0.85, cy + hh, cz + hd],
+    [cx - hw * 0.85, cy + hh, cz + hd],
+    [cx - nw, cy - hh * 0.55, cz - hd],
+    [cx + nw, cy - hh * 0.55, cz - hd],
+    [cx + nw * 0.65, cy + nh, cz - hd],
+    [cx - nw * 0.65, cy + nh, cz - hd],
+  ];
+  const faces = [
+    [0, 1, 2, 3],
+    [5, 4, 7, 6],
+    [3, 2, 6, 7],
+    [0, 4, 5, 1],
+    [0, 3, 7, 4],
+    [1, 5, 6, 2],
+  ];
+  return { center: [cx, cy, cz], verts, faces, color, ...opts };
+}
+
+function makeSweptWing(side, cx, cy, cz, span, thick, chord, color, opts = {}) {
+  const s = side;
+  const ht = thick * 0.5;
+  const hc = chord * 0.5;
+  const verts = [
+    [cx, cy - ht, cz - hc * 0.55],
+    [cx, cy - ht, cz + hc * 0.55],
+    [cx, cy + ht, cz + hc * 0.48],
+    [cx, cy + ht, cz - hc * 0.45],
+    [cx + s * span, cy - ht * 0.5, cz + hc * 0.15],
+    [cx + s * span, cy - ht * 0.5, cz + hc * 0.92],
+    [cx + s * span, cy + ht * 0.45, cz + hc * 0.86],
+    [cx + s * span, cy + ht * 0.45, cz + hc * 0.22],
+  ];
+  const faces = [
+    [3, 2, 6, 7],
+    [0, 4, 5, 1],
+    [0, 3, 7, 4],
+    [1, 5, 6, 2],
+    [4, 7, 6, 5],
+  ];
+  return { center: [cx + s * span * 0.5, cy, cz + hc * 0.25], verts, faces, color, ...opts };
+}
+
+function resolveVisualKind(ent) {
+  const s = String(ent.shape || 'box').toLowerCase();
+  const role = String(ent.role || ent.kind || 'prop').toLowerCase();
+  const name = String(ent.name || '').toLowerCase();
+  if (s === 'vehicle' || s === 'racer' || (role === 'player' && s === 'box')) return 'vehicle';
+  if (s === 'gate' || s === 'arch' || name.includes('gantry') || name.includes('arch')) return 'gate';
+  if (s === 'portal' || role === 'goal') return 'portal';
+  if (s === 'booster' || s === 'pad' || name.includes('boost')) return 'booster';
+  if (s === 'pillar' || s === 'pylon' || name.includes('pylon') || name.includes('spire') || name.includes('beacon') || name.includes('obelisk')) return 'pillar';
+  if (s === 'pyramid' || s === 'crystal' || role === 'collectible') return 'crystal';
+  if (s === 'sphere' || s === 'drone' || role === 'enemy') return 'drone';
+  return 'monolith';
+}
+
+function build3DParts(ent, elapsed) {
+  const w = ent.w || 40;
+  const h = ent.h || 40;
+  const d = ent.d || ent.w || 40;
+  const baseColor = ent.color || '#38bdf8';
+  const kind = resolveVisualKind(ent);
+  const parts = [];
+  const halos = [];
+
+  if (kind === 'vehicle') {
+    const hull = '#e2e8f0';
+    const chassis = '#1e293b';
+    const trim = baseColor;
+    const canopy = '#0c4a6e';
+    const exhaust = baseColor === '#f43f5e' ? '#fb7185' : '#22d3ee';
+    const pulse = 0.85 + 0.25 * Math.sin(elapsed * 14);
+    // Lower dark carbon belly chassis
+    parts.push(makeTaperedPart(0, -h * 0.18, d * 0.04, w * 0.44, d * 0.72, w * 0.36, d * 0.62, h * 0.34, chassis, { metal: 0.7 }));
+    // Tapered chamfered main fuselage nose
+    parts.push(makeWedgePart(0, h * 0.04, -d * 0.08, w * 0.46, h * 0.46, d * 0.86, hull, { specular: 0.9 }));
+    // Dorsal glowing livery racing stripe
+    parts.push(makeBoxPart(0, h * 0.30, -d * 0.05, w * 0.09, h * 0.08, d * 0.56, trim, { emissive: 0.85 }));
+    // Tinted reflective glass cockpit canopy
+    parts.push(makeWedgePart(0, h * 0.36, d * 0.04, w * 0.30, h * 0.34, d * 0.44, canopy, { specular: 1.5, glass: true }));
+    // Swept delta side wings + canted winglets + glowing cyan tips
+    for (const side of [-1, 1]) {
+      parts.push(makeSweptWing(side, side * w * 0.16, -h * 0.05, -d * 0.05, w * 0.42, h * 0.16, d * 0.58, trim, { specular: 0.75 }));
+      // Wingtip canted vertical fin
+      parts.push(makeBoxPart(side * w * 0.56, h * 0.12, d * 0.24, w * 0.06, h * 0.44, d * 0.30, chassis, { metal: 0.8 }));
+      parts.push(makeBoxPart(side * w * 0.58, h * 0.26, d * 0.24, w * 0.04, h * 0.08, d * 0.28, exhaust, { emissive: 1.0 }));
+      // Sculpted twin rear thruster nacelles
+      parts.push(makeTaperedPart(side * w * 0.24, h * 0.04, d * 0.22, w * 0.18, d * 0.42, w * 0.16, d * 0.38, h * 0.36, '#334155', { metal: 0.9 }));
+      // Glowing plasma exhaust core cones
+      parts.push(makeBoxPart(side * w * 0.24, h * 0.04, d * 0.46, w * 0.13, h * 0.20, d * 0.12 * pulse, '#e0f2fe', { emissive: 1.0 }));
+      halos.push({ x: side * w * 0.24, y: h * 0.04, z: d * 0.52, r: w * 0.32 * pulse, color: exhaust, alpha: 0.72 });
+    }
+    halos.push({ x: 0, y: -h * 0.32, z: 0, r: w * 0.55, color: trim, alpha: 0.28, floorGlow: true });
+    return { parts, halos };
+  }
+
+  if (kind === 'gate') {
+    const legW = Math.max(14, w * 0.11);
+    const span = w * 0.5 - legW * 0.5;
+    // Left & right stepped architectural gantry legs
+    for (const side of [-1, 1]) {
+      parts.push(makeTaperedPart(side * span, -h * 0.36, 0, legW * 1.45, d * 1.35, legW * 1.15, d * 1.1, h * 0.28, '#1e293b', { metal: 0.7 }));
+      parts.push(makeBoxPart(side * span, h * 0.02, 0, legW, h * 0.78, d * 0.85, '#334155', { metal: 0.6 }));
+      // Illuminated inner neon light strip
+      parts.push(makeBoxPart(side * (span - legW * 0.52), h * 0.02, 0, legW * 0.22, h * 0.74, d * 0.32, baseColor, { emissive: 1.0 }));
+      // Cantilevered shoulder wing
+      parts.push(makeBoxPart(side * (span + legW * 0.65), h * 0.38, 0, legW * 1.0, h * 0.12, d * 0.95, '#0f172a', { metal: 0.8 }));
+      halos.push({ x: side * (span - legW * 0.45), y: h * 0.12, z: 0, r: legW * 2.2, color: baseColor, alpha: 0.48 });
+    }
+    // Overhead truss crown & glowing horizontal marquee bar
+    parts.push(makeBoxPart(0, h * 0.44, 0, w * 1.08, h * 0.13, d * 1.12, '#0f172a', { metal: 0.75 }));
+    parts.push(makeBoxPart(0, h * 0.36, 0, w * 0.92, h * 0.06, d * 0.52, baseColor, { emissive: 1.0 }));
+    parts.push(makeBoxPart(0, h * 0.52, 0, w * 0.64, h * 0.05, d * 0.6, '#475569', { specular: 0.8 }));
+    halos.push({ x: 0, y: h * 0.37, z: 0, r: w * 0.28, color: baseColor, alpha: 0.55 });
+    return { parts, halos };
+  }
+
+  if (kind === 'portal') {
+    const legW = Math.max(16, w * 0.15);
+    const span = w * 0.46;
+    const spin = elapsed * 1.4;
+    // Heavy plinth base
+    parts.push(makeTaperedPart(0, -h * 0.44, 0, w * 1.18, d * 1.8, w * 0.98, d * 1.3, h * 0.14, '#1e293b', { metal: 0.8 }));
+    // Flanking monolith pylons
+    for (const side of [-1, 1]) {
+      parts.push(makeTaperedPart(side * span, 0, 0, legW * 1.25, d * 1.1, legW * 0.82, d * 0.8, h * 0.86, '#334155', { metal: 0.7 }));
+      parts.push(makeBoxPart(side * (span - legW * 0.45), 0, 0, legW * 0.22, h * 0.74, d * 0.38, baseColor, { emissive: 1.0 }));
+    }
+    // Crown arch
+    parts.push(makeTaperedPart(0, h * 0.44, 0, w * 1.1, d * 1.0, w * 0.75, d * 0.7, h * 0.14, '#1e293b', { metal: 0.8 }));
+    // Segmented rotating holographic energy ring inside the portal
+    const ringR = Math.min(w, h) * 0.32;
+    const segs = 8;
+    for (let i = 0; i < segs; i += 1) {
+      const a = spin + (i / segs) * Math.PI * 2;
+      const sx = Math.cos(a) * ringR;
+      const sy = Math.sin(a) * ringR;
+      parts.push(makeBoxPart(sx, sy, 0, ringR * 0.30, ringR * 0.16, d * 0.24, i % 2 === 0 ? baseColor : '#e0f2fe', { emissive: 1.0 }));
+    }
+    // Inner translucent warp energy core diamond
+    parts.push(makePrismPart(0, 0, 0, ringR * 0.55, 0.01, ringR * 0.75, 6, baseColor, { emissive: 0.9, alpha: 0.42 }));
+    halos.push({ x: 0, y: 0, z: 0, r: Math.max(w, h) * 0.62, color: baseColor, alpha: 0.68 });
+    halos.push({ x: 0, y: 0, z: 0, r: Math.max(w, h) * 0.28, color: '#ffffff', alpha: 0.55 });
+    return { parts, halos };
+  }
+
+  if (kind === 'booster') {
+    // Low beveled cyber deck + 3 pulsing animated chevrons
+    parts.push(makeTaperedPart(0, 0, 0, w * 1.04, d * 1.04, w * 0.94, d * 0.96, Math.max(4, h), '#1e293b', { metal: 0.85 }));
+    for (const side of [-1, 1]) {
+      parts.push(makeBoxPart(side * w * 0.46, h * 0.35, 0, w * 0.08, h * 0.5, d * 0.92, baseColor, { emissive: 0.95 }));
+    }
+    for (let i = -1; i <= 1; i += 1) {
+      const phase = ((elapsed * 2.4 - i * 0.33) % 1 + 1) % 1;
+      const bright = phase < 0.45 ? '#e0f2fe' : baseColor;
+      parts.push(makeBoxPart(0, h * 0.48, i * d * 0.28, w * 0.62, 2.2, d * 0.13, bright, { emissive: 1.0 }));
+    }
+    halos.push({ x: 0, y: h * 0.5, z: 0, r: w * 0.75, color: baseColor, alpha: 0.42, floorGlow: true });
+    return { parts, halos };
+  }
+
+  if (kind === 'pillar') {
+    const r = Math.min(w, d) * 0.48;
+    // Octagonal armored plinth base
+    parts.push(makePrismPart(0, -h * 0.40, 0, r * 1.25, r * 0.98, h * 0.20, 6, '#1e293b', { metal: 0.75 }));
+    // Tapered central structural shaft
+    parts.push(makePrismPart(0, -h * 0.02, 0, r * 0.84, r * 0.56, h * 0.64, 6, '#334155', { metal: 0.65 }));
+    // Two illuminated energy collar rings
+    parts.push(makePrismPart(0, -h * 0.14, 0, r * 0.86, r * 0.82, h * 0.06, 6, baseColor, { emissive: 1.0 }));
+    parts.push(makePrismPart(0, h * 0.18, 0, r * 0.72, r * 0.68, h * 0.06, 6, baseColor, { emissive: 1.0 }));
+    // Twin side fin buttresses
+    for (const side of [-1, 1]) {
+      parts.push(makeBoxPart(side * r * 0.82, -h * 0.08, 0, r * 0.28, h * 0.52, r * 0.34, '#475569', { specular: 0.7 }));
+    }
+    // Crown spire + glowing beacon crystal tip
+    parts.push(makePrismPart(0, h * 0.38, 0, r * 0.62, r * 0.22, h * 0.16, 6, '#0f172a', { metal: 0.8 }));
+    parts.push(makePrismPart(0, h * 0.50, 0, r * 0.28, 0.01, h * 0.16, 6, '#e0f2fe', { emissive: 1.0 }));
+    halos.push({ x: 0, y: h * 0.50, z: 0, r: r * 2.1, color: baseColor, alpha: 0.62 });
+    return { parts, halos };
+  }
+
+  if (kind === 'crystal') {
+    const r = Math.min(w, d) * 0.44;
+    const bob = Math.sin(elapsed * 3.2 + (ent.x || 0) * 0.05) * 6;
+    // Upper + lower faceted bipyramid gem
+    parts.push(makePrismPart(0, bob + h * 0.22, 0, r, 0.01, h * 0.48, 6, baseColor, { specular: 1.6, emissive: 0.45 }));
+    parts.push(makePrismPart(0, bob - h * 0.22, 0, 0.01, r, h * 0.46, 6, baseColor, { specular: 1.3, emissive: 0.35 }));
+    // Orbiting metallic containment shards
+    for (let i = 0; i < 3; i += 1) {
+      const a = elapsed * 2.1 + (i * Math.PI * 2) / 3;
+      parts.push(makeBoxPart(Math.cos(a) * r * 1.45, bob, Math.sin(a) * r * 1.45, r * 0.26, h * 0.16, r * 0.26, '#e2e8f0', { emissive: 0.75 }));
+    }
+    halos.push({ x: 0, y: bob, z: 0, r: r * 2.4, color: baseColor, alpha: 0.56 });
+    return { parts, halos };
+  }
+
+  if (kind === 'drone') {
+    const r = Math.min(w, d) * 0.44;
+    const hover = Math.sin(elapsed * 4.2 + (ent.z || 0) * 0.05) * 4;
+    // Upper & lower geodesic domes
+    parts.push(makePrismPart(0, hover + h * 0.22, 0, r * 0.92, r * 0.46, h * 0.38, 8, '#334155', { metal: 0.85 }));
+    parts.push(makePrismPart(0, hover - h * 0.22, 0, r * 0.44, r * 0.92, h * 0.36, 8, '#1e293b', { metal: 0.85 }));
+    // Glowing equatorial core ring
+    parts.push(makePrismPart(0, hover, 0, r * 1.06, r * 1.06, h * 0.16, 8, baseColor, { emissive: 0.95 }));
+    // Scanner visor eye facing forward (+Z)
+    parts.push(makeBoxPart(0, hover + h * 0.05, r * 0.92, r * 0.52, h * 0.18, r * 0.24, '#fef08a', { emissive: 1.0 }));
+    // Twin angled stabilizer wings
+    for (const side of [-1, 1]) {
+      parts.push(makeBoxPart(side * r * 1.28, hover + h * 0.06, 0, r * 0.52, h * 0.12, r * 0.62, '#475569', { specular: 0.8 }));
+    }
+    halos.push({ x: 0, y: hover, z: r * 0.8, r: r * 1.9, color: baseColor, alpha: 0.58 });
+    return { parts, halos };
+  }
+
+  // Default: Stepped Neo-Brutalist Megastructure / Monolith with lit window bands
+  const accent = baseColor === '#1e293b' || baseColor === '#334155' ? '#38bdf8' : baseColor;
+  const hullDark = '#182235';
+  const hullMid = baseColor === '#1e293b' ? '#25334a' : baseColor;
+  parts.push(makeTaperedPart(0, -h * 0.36, 0, w * 1.12, d * 1.12, w * 0.98, d * 0.98, h * 0.28, hullDark, { metal: 0.7 }));
+  parts.push(makeTaperedPart(0, 0.04 * h, 0, w * 0.94, d * 0.94, w * 0.80, d * 0.80, h * 0.56, hullMid, { specular: 0.75 }));
+  // Glowing horizontal architectural window/trim bands
+  parts.push(makeBoxPart(0, -h * 0.08, 0, w * 0.94, h * 0.045, d * 0.94, accent, { emissive: 0.95 }));
+  parts.push(makeBoxPart(0, h * 0.10, 0, w * 0.88, h * 0.045, d * 0.88, accent, { emissive: 0.95 }));
+  parts.push(makeBoxPart(0, h * 0.26, 0, w * 0.82, h * 0.045, d * 0.82, '#e0f2fe', { emissive: 0.9 }));
+  // Setback penthouse + comms mast
+  parts.push(makeTaperedPart(0, h * 0.40, 0, w * 0.62, d * 0.62, w * 0.48, d * 0.48, h * 0.16, hullDark, { metal: 0.85 }));
+  parts.push(makeBoxPart(0, h * 0.54, 0, w * 0.08, h * 0.18, d * 0.08, accent, { emissive: 1.0 }));
+  halos.push({ x: 0, y: h * 0.62, z: 0, r: Math.max(w, d) * 0.55, color: accent, alpha: 0.5 });
+  return { parts, halos };
 }
 
 // ---------------------------------------------------------------------------
@@ -1364,14 +1861,14 @@ export class GameRuntime {
     this.winBanner = '';
     this.winBannerTimer = 0;
 
-    // 3D Orbit Camera
+    // 3D Orbit Camera — heroic low-angle framing down the Neon Canyon Circuit
     this.cam = {
-      yaw: 0.58,
-      pitch: 0.42,
-      distance: 460,
+      yaw: 0.28,
+      pitch: 0.27,
+      distance: 415,
       targetX: 0,
-      targetY: 35,
-      targetZ: 0,
+      targetY: 40,
+      targetZ: -8,
     };
 
     // Pointer interaction
@@ -2280,53 +2777,174 @@ export class GameRuntime {
     const dy = wy - this.cam.targetY;
     const dz = wz - this.cam.targetZ;
 
-    const cosY = Math.cos(-this.cam.yaw);
-    const sinY = Math.sin(-this.cam.yaw);
+    const cosY = Math.cos(this.cam.yaw);
+    const sinY = Math.sin(this.cam.yaw);
     const rx = dx * cosY - dz * sinY;
     const rz1 = dx * sinY + dz * cosY;
 
     const cosP = Math.cos(this.cam.pitch);
     const sinP = Math.sin(this.cam.pitch);
     const ry = dy * cosP - rz1 * sinP;
-    const rz = dy * sinP + rz1 * cosP + this.cam.distance;
+    const rz = -dy * sinP - rz1 * cosP + this.cam.distance;
 
     if (rz < 18) return null;
-    const focal = Math.min(this.viewW, this.viewH) * 0.92;
+    const focal = Math.min(this.viewW, this.viewH) * 0.94;
     return {
       x: this.viewW * 0.5 + (rx / rz) * focal,
-      y: this.viewH * 0.52 - (ry / rz) * focal,
+      y: this.viewH * 0.54 - (ry / rz) * focal,
       depth: rz,
       scale: focal / rz,
     };
   }
 
-  render3D(ctx) {
-    // Sky-to-horizon studio gradient
-    const grad = ctx.createLinearGradient(0, 0, 0, this.viewH);
-    grad.addColorStop(0, '#070e1d');
-    grad.addColorStop(0.58, '#101d35');
-    grad.addColorStop(1, '#090d16');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, this.viewW, this.viewH);
+  getCameraWorldPos3D() {
+    const cosY = Math.cos(this.cam.yaw);
+    const sinY = Math.sin(this.cam.yaw);
+    const cosP = Math.cos(this.cam.pitch);
+    const sinP = Math.sin(this.cam.pitch);
+    return [
+      this.cam.targetX + this.cam.distance * sinY * cosP,
+      this.cam.targetY + this.cam.distance * sinP,
+      this.cam.targetZ + this.cam.distance * cosY * cosP,
+    ];
+  }
 
-    // 3D Ground Grid (y = 0)
+  render3D(ctx) {
+    const w = this.viewW;
+    const h = this.viewH;
+    const horizonY = Math.max(h * 0.14, Math.min(h * 0.62, h * (0.50 - Math.sin(this.cam.pitch) * 0.52)));
+    const fogColor = [16, 24, 48];
+
+    // 1. Dynamic Twilight-Cyberpunk Atmospheric Sky Dome
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, h);
+    skyGrad.addColorStop(0, '#040814');
+    skyGrad.addColorStop(Math.max(0.05, (horizonY / h) * 0.65), '#0d1935');
+    skyGrad.addColorStop(Math.max(0.1, horizonY / h), '#26214d');
+    skyGrad.addColorStop(Math.min(0.95, horizonY / h + 0.08), '#16213d');
+    skyGrad.addColorStop(1, '#060a14');
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle procedural starfield above horizon
+    ctx.save();
+    for (let i = 0; i < 65; i += 1) {
+      const sx = (((i * 197.3 - this.cam.yaw * 180) % w) + w) % w;
+      const sy = ((i * 89.7) % Math.max(24, horizonY * 0.92));
+      const tw = 0.35 + 0.55 * (0.5 + 0.5 * Math.sin(this.elapsed * 2.2 + i * 1.9));
+      ctx.fillStyle = i % 5 === 0 ? `rgba(125,211,252,${tw.toFixed(2)})` : `rgba(226,232,240,${(tw * 0.7).toFixed(2)})`;
+      const sz = i % 7 === 0 ? 2 : 1.2;
+      ctx.fillRect(sx, sy, sz, sz);
+    }
+
+    // Horizon solar / cyber-nebula corona glow
+    const sunX = w * 0.5 + Math.sin(-this.cam.yaw) * w * 0.28;
+    const sunGlow = ctx.createRadialGradient(sunX, horizonY, 6, sunX, horizonY, Math.max(w, h) * 0.42);
+    sunGlow.addColorStop(0, 'rgba(56, 189, 248, 0.34)');
+    sunGlow.addColorStop(0.28, 'rgba(139, 92, 246, 0.22)');
+    sunGlow.addColorStop(0.62, 'rgba(244, 63, 94, 0.08)');
+    sunGlow.addColorStop(1, 'rgba(15, 23, 42, 0)');
+    ctx.fillStyle = sunGlow;
+    ctx.fillRect(0, 0, w, h);
+
+    // Distant procedural canyon/megacity skyline silhouette along horizon
+    ctx.beginPath();
+    ctx.moveTo(0, horizonY + 26);
+    const cols = 42;
+    const yawShift = this.cam.yaw * 14;
+    for (let i = 0; i <= cols; i += 1) {
+      const px = (i / cols) * w;
+      const idx = Math.floor(i + yawShift);
+      const ridge = Math.abs(Math.sin(idx * 1.37)) * 34 + Math.abs(Math.cos(idx * 0.63)) * 22;
+      const spire = idx % 5 === 0 ? 26 : 0;
+      ctx.lineTo(px, horizonY + 4 - ridge - spire);
+    }
+    ctx.lineTo(w, horizonY + 26);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(11, 18, 36, 0.86)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.16)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+
+    // 2. Reflective Cyber Deck Floor & Dual-Tier Neon Perspective Grid
+    const floorExtent = 340;
+    const deckCorners = [
+      this.project3D(-floorExtent, 0, -floorExtent),
+      this.project3D(floorExtent, 0, -floorExtent),
+      this.project3D(floorExtent, 0, floorExtent),
+      this.project3D(-floorExtent, 0, floorExtent),
+    ];
+    if (deckCorners.every(Boolean)) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(deckCorners[0].x, deckCorners[0].y);
+      for (let i = 1; i < 4; i += 1) ctx.lineTo(deckCorners[i].x, deckCorners[i].y);
+      ctx.closePath();
+      const deckGrad = ctx.createLinearGradient(0, horizonY, 0, h);
+      deckGrad.addColorStop(0, 'rgba(15, 25, 48, 0.92)');
+      deckGrad.addColorStop(0.55, 'rgba(9, 15, 30, 0.96)');
+      deckGrad.addColorStop(1, 'rgba(5, 9, 20, 0.98)');
+      ctx.fillStyle = deckGrad;
+      ctx.fill();
+
+      // Track racing corridor subtle reflective strip down the center (x = -90..90)
+      const laneCorners = [
+        this.project3D(-92, 0.4, -270),
+        this.project3D(92, 0.4, -270),
+        this.project3D(92, 0.4, 240),
+        this.project3D(-92, 0.4, 240),
+      ];
+      if (laneCorners.every(Boolean)) {
+        ctx.beginPath();
+        ctx.moveTo(laneCorners[0].x, laneCorners[0].y);
+        for (let i = 1; i < 4; i += 1) ctx.lineTo(laneCorners[i].x, laneCorners[i].y);
+        ctx.closePath();
+        const laneGrad = ctx.createLinearGradient(0, laneCorners[0].y, 0, laneCorners[2].y);
+        laneGrad.addColorStop(0, 'rgba(34, 211, 238, 0.14)');
+        laneGrad.addColorStop(0.5, 'rgba(30, 41, 69, 0.45)');
+        laneGrad.addColorStop(1, 'rgba(56, 189, 248, 0.16)');
+        ctx.fillStyle = laneGrad;
+        ctx.fill();
+        // Glowing trackside curb rails
+        for (const rx of [-92, 92]) {
+          const r1 = this.project3D(rx, 0.8, -270);
+          const r2 = this.project3D(rx, 0.8, 240);
+          if (r1 && r2) {
+            ctx.strokeStyle = 'rgba(34, 211, 238, 0.55)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(r1.x, r1.y);
+            ctx.lineTo(r2.x, r2.y);
+            ctx.stroke();
+          }
+        }
+      }
+      ctx.restore();
+    }
+
     if (this.showGrid) {
       ctx.save();
-      for (let g = -240; g <= 240; g += 40) {
+      for (let g = -320; g <= 320; g += 40) {
         const isAxis = g === 0;
-        ctx.strokeStyle = isAxis ? 'rgba(56, 189, 248, 0.35)' : 'rgba(148, 163, 184, 0.14)';
-        ctx.lineWidth = isAxis ? 1.5 : 1;
+        const isMajor = g % 80 === 0;
+        ctx.strokeStyle = isAxis
+          ? 'rgba(56, 189, 248, 0.42)'
+          : isMajor
+            ? 'rgba(99, 102, 241, 0.24)'
+            : 'rgba(148, 163, 184, 0.10)';
+        ctx.lineWidth = isAxis ? 1.6 : isMajor ? 1.15 : 0.8;
 
-        const a1 = this.project3D(g, 0, -240);
-        const a2 = this.project3D(g, 0, 240);
+        const a1 = this.project3D(g, 0, -320);
+        const a2 = this.project3D(g, 0, 320);
         if (a1 && a2) {
           ctx.beginPath();
           ctx.moveTo(a1.x, a1.y);
           ctx.lineTo(a2.x, a2.y);
           ctx.stroke();
         }
-        const b1 = this.project3D(-240, 0, g);
-        const b2 = this.project3D(240, 0, g);
+        const b1 = this.project3D(-320, 0, g);
+        const b2 = this.project3D(320, 0, g);
         if (b1 && b2) {
           ctx.beginPath();
           ctx.moveTo(b1.x, b1.y);
@@ -2339,76 +2957,200 @@ export class GameRuntime {
 
     this.projectedCenters3D.clear();
     const drawList = [];
-    const lightDir = [0.45, 0.78, 0.42];
-    const lightLen = Math.hypot(lightDir[0], lightDir[1], lightDir[2]);
-    const lx = lightDir[0] / lightLen;
-    const ly = lightDir[1] / lightLen;
-    const lz = lightDir[2] / lightLen;
+    const haloList = [];
+    const camPos = this.getCameraWorldPos3D();
+    const keyDir = [0.46, 0.76, 0.45];
+    const keyLen = Math.hypot(keyDir[0], keyDir[1], keyDir[2]);
+    const lx = keyDir[0] / keyLen;
+    const ly = keyDir[1] / keyLen;
+    const lz = keyDir[2] / keyLen;
 
     for (const ent of this.scene?.entities || []) {
       if (!ent.visible || ent._collected) continue;
-      // Map 2D scene coords cleanly into 3D space if user switches a 2D project into 3D view
-      const ex = this.scene.genre === 'explorer_3d' ? ent.x : (ent.x - 420) * 0.65;
-      const ey = this.scene.genre === 'explorer_3d' ? ent.y : Math.max((ent.h || 32) * 0.5, (420 - ent.y) * 0.6);
-      const ez = this.scene.genre === 'explorer_3d' ? ent.z : (ent.z || 0);
+      const kind = resolveVisualKind(ent);
+      const is3DScene = this.scene.genre === 'explorer_3d' || this.scene.genre === 'sandbox';
+      const ex = is3DScene ? ent.x : (ent.x - 420) * 0.65;
+      const minY = kind === 'booster' ? 2 : (ent.h || 32) * 0.5;
+      const ey = is3DScene
+        ? (ent.y === 0 ? minY : Math.max(2, ent.y))
+        : Math.max(minY, (420 - ent.y) * 0.6);
+      const ez = is3DScene ? ent.z : (ent.z || 0);
 
-      const centerProj = this.project3D(ex, ey, ez);
+      // Gentle ambient motion even in edit preview for collectibles / drones
+      const animRot = kind === 'crystal' ? (ent.rot || 0) + this.elapsed * 38 : (ent.rot || 0);
+      const patrolOffset =
+        this.state === 'edit' && ent.patrol
+          ? Math.sin(this.elapsed * 0.9 + ex * 0.02) * Math.min(28, (ent.patrol.max - ent.patrol.min) * 0.18)
+          : 0;
+      const px = ex + (ent.patrol?.axis === 'x' ? patrolOffset : 0);
+      const pz = ez + (ent.patrol?.axis === 'z' ? patrolOffset : 0);
+
+      const centerProj = this.project3D(px, ey, pz);
       if (centerProj) {
         this.projectedCenters3D.set(ent.id, centerProj);
       }
 
-      // Ground shadow
-      const shadowProj = this.project3D(ex, 0.5, ez);
+      // Contact shadow + subtle reflective floor color bounce
+      const shadowProj = this.project3D(px, 0.6, pz);
       if (shadowProj) {
+        const srx = Math.max(8, (ent.w || 36) * 0.52 * shadowProj.scale);
+        const sry = Math.max(4, (ent.d || ent.w || 36) * 0.28 * shadowProj.scale);
         drawList.push({
-          depth: shadowProj.depth + 35,
+          depth: shadowProj.depth + 45,
           kind: 'shadow',
           x: shadowProj.x,
           y: shadowProj.y,
-          rx: Math.max(8, (ent.w || 36) * 0.45 * shadowProj.scale),
-          ry: Math.max(4, (ent.d || ent.w || 36) * 0.22 * shadowProj.scale),
+          rx: srx,
+          ry: sry,
+          glowColor: kind === 'portal' || kind === 'crystal' || kind === 'booster' || kind === 'vehicle' ? ent.color : null,
         });
       }
 
-      const mesh = build3DMesh(ent);
-      const rad = ((ent.rot || 0) * Math.PI) / 180;
+      const { parts, halos } = build3DParts(ent, this.elapsed);
+      const rad = (animRot * Math.PI) / 180;
       const cR = Math.cos(rad);
       const sR = Math.sin(rad);
+      const isSelected = ent.id === this.selectedEntityId;
 
-      const worldVerts = mesh.verts.map(([vx, vy, vz]) => [
-        ex + vx * cR - vz * sR,
-        ey + vy,
-        ez + vx * sR + vz * cR,
-      ]);
+      for (const hItem of halos) {
+        const hx = px + hItem.x * cR - hItem.z * sR;
+        const hy = ey + hItem.y;
+        const hz = pz + hItem.x * sR + hItem.z * cR;
+        const hp = this.project3D(hx, hy, hz);
+        if (hp) {
+          haloList.push({
+            x: hp.x,
+            y: hp.y,
+            r: Math.max(6, hItem.r * hp.scale),
+            color: hItem.color,
+            alpha: hItem.alpha * Math.max(0.25, 1 - Math.max(0, hp.depth - 360) / 720),
+            floorGlow: hItem.floorGlow,
+          });
+        }
+      }
 
-      for (const face of mesh.faces) {
-        const pts3 = face.map((idx) => worldVerts[idx]);
-        const projPts = pts3.map((p) => this.project3D(p[0], p[1], p[2]));
-        if (projPts.some((p) => p === null)) continue;
+      for (const part of parts) {
+        const pcx = px + part.center[0] * cR - part.center[2] * sR;
+        const pcy = ey + part.center[1];
+        const pcz = pz + part.center[0] * sR + part.center[2] * cR;
 
-        // Compute face normal for directional Lambert shading
-        const u = [pts3[1][0] - pts3[0][0], pts3[1][1] - pts3[0][1], pts3[1][2] - pts3[0][2]];
-        const v = [pts3[2][0] - pts3[0][0], pts3[2][1] - pts3[0][1], pts3[2][2] - pts3[0][2]];
-        const nx = u[1] * v[2] - u[2] * v[1];
-        const ny = u[2] * v[0] - u[0] * v[2];
-        const nz = u[0] * v[1] - u[1] * v[0];
-        const nLen = Math.hypot(nx, ny, nz) || 1;
-        const dot = (nx / nLen) * lx + (ny / nLen) * ly + (nz / nLen) * lz;
-        const intensity = 0.42 + Math.abs(dot) * 0.68;
+        const worldVerts = part.verts.map(([vx, vy, vz]) => [
+          px + vx * cR - vz * sR,
+          ey + vy,
+          pz + vx * sR + vz * cR,
+        ]);
+        const baseRgb = hexToRgb(part.color || ent.color || '#38bdf8');
+        const emissive = part.emissive || 0;
+        const specStr = part.specular || (part.metal ? 0.85 : 0.35);
+        const alpha = part.alpha ?? 1;
 
-        const avgDepth = projPts.reduce((acc, p) => acc + p.depth, 0) / projPts.length;
+        for (const face of part.faces) {
+          const pts3 = face.map((idx) => worldVerts[idx]);
+          const projPts = pts3.map((p) => this.project3D(p[0], p[1], p[2]));
+          if (projPts.some((p) => p === null)) continue;
+
+          // Face center
+          let fcx = 0;
+          let fcy = 0;
+          let fcz = 0;
+          for (const p of pts3) {
+            fcx += p[0];
+            fcy += p[1];
+            fcz += p[2];
+          }
+          fcx /= pts3.length;
+          fcy /= pts3.length;
+          fcz /= pts3.length;
+
+          // Outward face normal guaranteed via part center test
+          const u = [pts3[1][0] - pts3[0][0], pts3[1][1] - pts3[0][1], pts3[1][2] - pts3[0][2]];
+          const v = [pts3[2][0] - pts3[0][0], pts3[2][1] - pts3[0][1], pts3[2][2] - pts3[0][2]];
+          let nx = u[1] * v[2] - u[2] * v[1];
+          let ny = u[2] * v[0] - u[0] * v[2];
+          let nz = u[0] * v[1] - u[1] * v[0];
+          const nLen = Math.hypot(nx, ny, nz) || 1;
+          nx /= nLen;
+          ny /= nLen;
+          nz /= nLen;
+          if (nx * (fcx - pcx) + ny * (fcy - pcy) + nz * (fcz - pcz) < 0) {
+            nx = -nx;
+            ny = -ny;
+            nz = -nz;
+          }
+
+          // View vector & backface cull for opaque solid parts
+          const vx = camPos[0] - fcx;
+          const vy = camPos[1] - fcy;
+          const vz = camPos[2] - fcz;
+          const vLen = Math.hypot(vx, vy, vz) || 1;
+          const vnx = vx / vLen;
+          const vny = vy / vLen;
+          const vnz = vz / vLen;
+          const nDotV = nx * vnx + ny * vny + nz * vnz;
+          if (alpha >= 0.99 && !part.doubleSided && nDotV < -0.05) continue;
+
+          const avgDepth = projPts.reduce((acc, p) => acc + p.depth, 0) / projPts.length;
+          const fogT = Math.max(0, Math.min(0.62, (avgDepth - 420) / 760));
+
+          let litRgb;
+          if (emissive >= 0.95) {
+            litRgb = mixRgb(baseRgb, [255, 255, 255], 0.25);
+          } else {
+            const keyDot = Math.max(0, nx * lx + ny * ly + nz * lz);
+            const hemi = 0.26 + Math.max(0, ny) * 0.24;
+            const hx = lx + vnx;
+            const hy = ly + vny;
+            const hz = lz + vnz;
+            const hLen = Math.hypot(hx, hy, hz) || 1;
+            const nDotH = Math.max(0, (nx * hx + ny * hy + nz * hz) / hLen);
+            const spec = Math.pow(nDotH, part.glass ? 24 : 12) * specStr;
+            const rim = Math.pow(Math.max(0, 1 - Math.abs(nDotV)), 2.5) * (part.glass ? 0.55 : 0.22);
+            const diff = Math.min(1.25, hemi + keyDot * 0.78 + emissive * 0.65);
+
+            litRgb = [
+              Math.min(255, Math.round(baseRgb[0] * diff + spec * 210 + rim * 56)),
+              Math.min(255, Math.round(baseRgb[1] * diff + spec * 235 + rim * 189)),
+              Math.min(255, Math.round(baseRgb[2] * diff + spec * 255 + rim * 248)),
+            ];
+          }
+
+          const fogged = mixRgb(litRgb, fogColor, fogT * (1 - emissive * 0.65));
+          drawList.push({
+            depth: avgDepth,
+            kind: 'face',
+            pts: projPts,
+            fill: rgbCss(fogged, alpha),
+            stroke: isSelected
+              ? 'rgba(125, 211, 252, 0.32)'
+              : emissive >= 0.8
+                ? rgbCss(mixRgb(baseRgb, [255, 255, 255], 0.4), 0.7)
+                : 'rgba(15, 23, 42, 0.38)',
+            lineWidth: isSelected ? 0.9 : 0.6,
+          });
+        }
+      }
+    }
+
+    // Ambient holographic dust motes in 3D space
+    for (let i = 0; i < 28; i += 1) {
+      const mx = Math.sin(i * 4.7 + this.elapsed * 0.25) * 210;
+      const my = ((i * 23 + this.elapsed * 14) % 155) + 8;
+      const mz = Math.cos(i * 3.1 + this.elapsed * 0.2) * 220;
+      const mp = this.project3D(mx, my, mz);
+      if (mp) {
         drawList.push({
-          depth: avgDepth,
-          kind: 'face',
-          pts: projPts,
-          fill: shadeColor(ent.color || '#38bdf8', intensity),
-          stroke: ent.id === this.selectedEntityId ? '#7dd3fc' : 'rgba(15, 23, 42, 0.55)',
-          lineWidth: ent.id === this.selectedEntityId ? 1.6 : 0.8,
+          depth: mp.depth,
+          kind: 'particle',
+          x: mp.x,
+          y: mp.y,
+          size: Math.max(1.5, 2.8 * mp.scale),
+          color: i % 3 === 0 ? '#38bdf8' : i % 3 === 1 ? '#facc15' : '#a78bfa',
+          alpha: 0.52,
         });
       }
     }
 
-    // 3D particles
+    // Active PixelFX 3D particles
     for (const p of this.particles.particles) {
       const proj = this.project3D(p.x, p.y, p.z);
       if (!proj) continue;
@@ -2429,10 +3171,22 @@ export class GameRuntime {
     for (const item of drawList) {
       if (item.kind === 'shadow') {
         ctx.save();
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
-        ctx.beginPath();
-        ctx.ellipse(item.x, item.y, item.rx, item.ry, 0, 0, Math.PI * 2);
-        ctx.fill();
+        if (item.glowColor) {
+          const [gr, gg, gb] = hexToRgb(item.glowColor);
+          const rg = ctx.createRadialGradient(item.x, item.y, 1, item.x, item.y, item.rx * 1.55);
+          rg.addColorStop(0, `rgba(${gr},${gg},${gb},0.28)`);
+          rg.addColorStop(0.55, 'rgba(0,0,0,0.42)');
+          rg.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = rg;
+          ctx.beginPath();
+          ctx.ellipse(item.x, item.y, item.rx * 1.55, item.ry * 1.55, 0, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+          ctx.beginPath();
+          ctx.ellipse(item.x, item.y, item.rx, item.ry, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
         ctx.restore();
       } else if (item.kind === 'face') {
         ctx.beginPath();
@@ -2450,18 +3204,55 @@ export class GameRuntime {
         ctx.save();
         ctx.globalAlpha = item.alpha;
         ctx.fillStyle = item.color;
-        ctx.fillRect(item.x - item.size * 0.5, item.y - item.size * 0.5, item.size, item.size);
+        ctx.beginPath();
+        ctx.arc(item.x, item.y, item.size * 0.65, 0, Math.PI * 2);
+        ctx.fill();
         ctx.restore();
       }
     }
+
+    // 3. Selective Additive Emissive Bloom Halos
+    if (haloList.length > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (const hl of haloList) {
+        const [r, g, b] = hexToRgb(hl.color);
+        const rad = Math.max(4, hl.r);
+        const grad = ctx.createRadialGradient(hl.x, hl.y, 0, hl.x, hl.y, rad);
+        grad.addColorStop(0, `rgba(${r},${g},${b},${Math.min(0.85, hl.alpha).toFixed(3)})`);
+        grad.addColorStop(0.35, `rgba(${r},${g},${b},${(hl.alpha * 0.42).toFixed(3)})`);
+        grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        if (hl.floorGlow) {
+          ctx.ellipse(hl.x, hl.y, rad, rad * 0.42, 0, 0, Math.PI * 2);
+        } else {
+          ctx.arc(hl.x, hl.y, rad, 0, Math.PI * 2);
+        }
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 4. Subtle Cinematic Edge Vignette
+    ctx.save();
+    const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.32, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, 'rgba(3,6,14,0.45)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
 
     // Selected Entity XYZ Gizmo
     if (this.showRigs && this.selectedEntityId) {
       const ent = this.getSelectedEntity();
       if (ent) {
-        const ex = this.scene.genre === 'explorer_3d' ? ent.x : (ent.x - 420) * 0.65;
-        const ey = this.scene.genre === 'explorer_3d' ? ent.y : Math.max((ent.h || 32) * 0.5, (420 - ent.y) * 0.6);
-        const ez = this.scene.genre === 'explorer_3d' ? ent.z : (ent.z || 0);
+        const is3DScene = this.scene.genre === 'explorer_3d' || this.scene.genre === 'sandbox';
+        const kind = resolveVisualKind(ent);
+        const ex = is3DScene ? ent.x : (ent.x - 420) * 0.65;
+        const minY = kind === 'booster' ? 2 : (ent.h || 32) * 0.5;
+        const ey = is3DScene ? (ent.y === 0 ? minY : Math.max(2, ent.y)) : Math.max(minY, (420 - ent.y) * 0.6);
+        const ez = is3DScene ? ent.z : (ent.z || 0);
         const origin = this.project3D(ex, ey, ez);
         const axX = this.project3D(ex + 56, ey, ez);
         const axY = this.project3D(ex, ey + 56, ez);
