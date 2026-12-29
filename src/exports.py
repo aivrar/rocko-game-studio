@@ -194,7 +194,7 @@ function reset() {
   canvas.width = clamp(Math.round(scene.width), 1, 1200);
   canvas.height = clamp(Math.round(scene.height), 1, 800);
   entities = scene.entities.map(item => {
-    const behavior = behaviors.get(item.script_id) || {};
+    const behavior = behaviors.get(item.script_id || item.script) || {};
     return {
       ...item, p: vector(item.position), v: vector(behavior.velocity || item.velocity),
       s: vector(item.size, [32, 32, 32]), spin: behavior.spin || 0, angle: 0
@@ -404,33 +404,72 @@ def make_bundle(project, assets):
 def write_bundle(output, files):
     """Publish a complete directory in one rename and allow byte-identical retries."""
     with directory(output.parent, create=True) as parent:
+        if isinstance(parent, int):
+            try:
+                existing = os.stat(output.name, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                if stat.S_ISLNK(existing.st_mode):
+                    raise StudioError(400, "invalid_argument", "Export directory cannot be a link.")
+            anchor = f"/proc/self/fd/{parent}"
+            with tempfile.TemporaryDirectory(prefix=".game-studio-", dir=anchor) as stage:
+                for name, payload in files.items():
+                    (Path(stage) / name).write_bytes(payload)
+                try:
+                    os.rename(Path(stage).name, output.name, src_dir_fd=parent, dst_dir_fd=parent)
+                except OSError as error:
+                    if error.errno not in {errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR, errno.EISDIR}:
+                        raise
+                    try:
+                        existing = os.open(output.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                        try:
+                            if set(os.listdir(existing)) == files.keys() and all(
+                                read_regular(existing, name, len(payload)) == payload for name, payload in files.items()
+                            ):
+                                return
+                        finally:
+                            os.close(existing)
+                    except (OSError, StudioError):
+                        pass
+                    raise StudioError(409, "output_exists", "Use an empty export directory or retry with identical content.") from None
+            return
+
+        target = Path(parent) / output.name
         try:
-            existing = os.stat(output.name, dir_fd=parent, follow_symlinks=False)
+            existing = os.lstat(target)
         except FileNotFoundError:
-            pass
-        else:
+            existing = None
+        if existing is not None:
             if stat.S_ISLNK(existing.st_mode):
                 raise StudioError(400, "invalid_argument", "Export directory cannot be a link.")
-        anchor = f"/proc/self/fd/{parent}"
-        with tempfile.TemporaryDirectory(prefix=".game-studio-", dir=anchor) as stage:
+            if not stat.S_ISDIR(existing.st_mode):
+                raise StudioError(409, "output_exists", "Use an empty export directory or retry with identical content.")
+        with tempfile.TemporaryDirectory(prefix=".game-studio-", dir=str(parent)) as stage:
+            stage_path = Path(stage)
             for name, payload in files.items():
-                (Path(stage) / name).write_bytes(payload)
-            try:
-                os.rename(Path(stage).name, output.name, src_dir_fd=parent, dst_dir_fd=parent)
-            except OSError as error:
-                if error.errno not in {errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR, errno.EISDIR}:
-                    raise
-                try:
-                    existing = os.open(output.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                (stage_path / name).write_bytes(payload)
+            if existing is not None:
+                entries = set(os.listdir(target))
+                if not entries:
                     try:
-                        if set(os.listdir(existing)) == files.keys() and all(
-                            read_regular(existing, name, len(payload)) == payload for name, payload in files.items()
+                        os.rmdir(target)
+                    except OSError:
+                        raise StudioError(409, "output_exists", "Use an empty export directory or retry with identical content.") from None
+                else:
+                    try:
+                        if entries == files.keys() and all(
+                            read_regular(target, name, len(payload)) == payload for name, payload in files.items()
                         ):
                             return
-                    finally:
-                        os.close(existing)
-                except (OSError, StudioError):
-                    pass
+                    except (OSError, StudioError):
+                        pass
+                    raise StudioError(409, "output_exists", "Use an empty export directory or retry with identical content.")
+            try:
+                os.rename(stage_path, target)
+            except OSError as error:
+                if error.errno not in {errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR, errno.EISDIR, errno.EACCES}:
+                    raise
                 raise StudioError(409, "output_exists", "Use an empty export directory or retry with identical content.") from None
 
 

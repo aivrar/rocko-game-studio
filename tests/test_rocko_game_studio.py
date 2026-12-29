@@ -1,5 +1,6 @@
 """Standard-library contract and workflow tests for Rocko Game Studio."""
 
+import base64
 import hashlib
 import importlib.util
 import io
@@ -12,6 +13,7 @@ import tempfile
 import unittest
 import warnings
 import zipfile
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("rocko_game_studio_main", ROOT / "src" / "main.py")
 APP = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(APP)
+OUTPUT_SCHEMAS = {tool["name"]: tool["output_schema"] for tool in APP.MANIFEST["tools"]}
 
 
 class _FakeHTTPResponse:
@@ -37,7 +40,7 @@ class _FakeHTTPResponse:
         return False
 
 
-def _make_fake_raea_tar_gz(binary_script: str, *, include_extra_files=True) -> bytes:
+def _make_fake_raea_tar_gz(binary_script: str, *, include_extra_files=True, include_symlink=True) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
         script_bytes = binary_script.encode("utf-8")
@@ -65,10 +68,11 @@ def _make_fake_raea_tar_gz(binary_script: str, *, include_extra_files=True) -> b
             tag_info.mode = 0o644
             tf.addfile(tag_info, io.BytesIO(bun_tag))
 
-            sym_info = tarfile.TarInfo("raea/share/raea/sdk/react/js/node_modules/.bin/bevy-cli")
-            sym_info.type = tarfile.SYMTYPE
-            sym_info.linkname = "../bevy-react/cli.js"
-            tf.addfile(sym_info)
+            if include_symlink:
+                sym_info = tarfile.TarInfo("raea/share/raea/sdk/react/js/node_modules/.bin/bevy-cli")
+                sym_info.type = tarfile.SYMTYPE
+                sym_info.linkname = "../bevy-react/cli.js"
+                tf.addfile(sym_info)
     return buf.getvalue()
 
 
@@ -81,9 +85,20 @@ def _make_fake_godot_zip(binary_script: str, entry_name="Godot_v4.8-stable_linux
     return buf.getvalue()
 
 
+def _test_temp_parent() -> Path:
+    candidate = Path(tempfile.gettempdir())
+    try:
+        if candidate.is_dir() and not APP.storage.is_c_drive_path(str(candidate)):
+            APP.storage.contained_path(str(candidate))
+            return candidate
+    except APP.storage.StudioError:
+        pass
+    return ROOT
+
+
 class GameStudioTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir=ROOT)
+        self.tmp = tempfile.TemporaryDirectory(dir=_test_temp_parent())
         self.addCleanup(self.tmp.cleanup)
         self.shared_dir = Path(self.tmp.name) / "_shared_runtimes"
         env_patch = patch.dict(os.environ, {"ROCKO_SHARED_RUNTIMES_DIR": str(self.shared_dir)})
@@ -94,7 +109,10 @@ class GameStudioTests(unittest.TestCase):
         self.context = {"data_dir": str(self.data_dir), "actor": "unittest"}
 
     def call(self, tool, arguments=None, **context):
-        return APP.invoke(tool, arguments or {}, {**self.context, **context})
+        result = APP.invoke(tool, arguments or {}, {**self.context, **context})
+        if tool in OUTPUT_SCHEMAS:
+            APP._argument(result, OUTPUT_SCHEMAS[tool], f"{tool}.output")
+        return result
 
     def create_project(self, template="phaser_2d", project_id="test-game"):
         result = self.call("project_create", {"name": "Test Game", "project_id": project_id, "template": template})
@@ -105,7 +123,7 @@ class GameStudioTests(unittest.TestCase):
     def test_manifest_is_strict_and_complete(self):
         manifest = APP.MANIFEST
         self.assertEqual(manifest["app_id"], "rocko-game-studio")
-        self.assertEqual(manifest["version"], "0.3.2")
+        self.assertEqual(manifest["version"], "0.3.3")
         self.assertLess((ROOT / "rocko-app.json").stat().st_size, 65_536)
         tools = {entry["name"]: entry for entry in manifest["tools"]}
         self.assertEqual(len(tools), 17)
@@ -193,13 +211,32 @@ class GameStudioTests(unittest.TestCase):
         self.create_project()
         locked = self.call("game_session_state", {"project_id": "test-game", "action": "lock", "expected_revision": 0})
         self.assertTrue(locked["ok"])
-        other = self.call("game_session_state", {"project_id": "test-game", "action": "update", "cursor": [2, 3]}, actor="other")
+        other = self.call(
+            "game_session_state",
+            {"project_id": "test-game", "action": "update", "cursor": {"x": 2, "y": 3}},
+            actor="other",
+        )
         self.assertFalse(other["ok"])
-        unlocked = self.call("game_session_state", {"project_id": "test-game", "action": "unlock", "expected_revision": 1})
+        self.assertEqual(other["error"]["status"], 409)
+        self.assertEqual(other["error"]["code"], "session_locked")
+        cursor_ok = self.call(
+            "game_session_state",
+            {
+                "project_id": "test-game",
+                "action": "update",
+                "cursor": {"x": 10, "y": 20, "z": 5, "scene_id": "main", "entity_id": "player"},
+            },
+        )
+        self.assertTrue(cursor_ok["ok"], cursor_ok)
+        self.assertEqual(
+            cursor_ok["session"]["cursors"]["unittest"],
+            {"x": 10, "y": 20, "z": 5, "scene_id": "main", "entity_id": "player"},
+        )
+        unlocked = self.call("game_session_state", {"project_id": "test-game", "action": "unlock", "expected_revision": 2})
         self.assertTrue(unlocked["ok"])
         status = self.call("runtime_status")
         self.assertTrue(status["ok"])
-        self.assertEqual(status["version"], "0.3.2")
+        self.assertEqual(status["version"], "0.3.3")
         self.assertEqual(status["shared_runtimes_dir"], str(self.shared_dir))
         self.assertIn("packs", status)
 
@@ -323,8 +360,20 @@ class GameStudioTests(unittest.TestCase):
         real_target = Path(self.tmp.name) / "real_shared"
         real_target.mkdir()
         sym_dir = Path(self.tmp.name) / "symlink_shared"
-        os.symlink(real_target, sym_dir)
-        with patch.dict(os.environ, {"ROCKO_SHARED_RUNTIMES_DIR": str(sym_dir)}):
+        try:
+            os.symlink(real_target, sym_dir)
+            symlink_ctx = nullcontext()
+        except OSError:
+            # Windows without Developer Mode / admin cannot create symlinks; simulate lstat symlink mode.
+            real_lstat = os.lstat
+
+            def _fake_lstat(path, *args, **kwargs):
+                if Path(path) == sym_dir:
+                    return os.stat_result((stat.S_IFLNK | 0o777, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+                return real_lstat(path, *args, **kwargs)
+
+            symlink_ctx = patch.object(os, "lstat", side_effect=_fake_lstat)
+        with symlink_ctx, patch.dict(os.environ, {"ROCKO_SHARED_RUNTIMES_DIR": str(sym_dir)}):
             res = self.call("bridge_status")
         self.assertFalse(res["ok"])
         self.assertEqual(res["error"]["status"], 400)
@@ -418,7 +467,9 @@ case "$1" in
     ;;
 esac
 """
-        archive_bytes = _make_fake_raea_tar_gz(fake_raea_script, include_extra_files=True)
+        archive_bytes = _make_fake_raea_tar_gz(
+            fake_raea_script, include_extra_files=True, include_symlink=(os.name != "nt")
+        )
         archive_sha = hashlib.sha256(archive_bytes).hexdigest()
         release_json = json.dumps({
             "tag_name": "v0.2.0",
@@ -445,84 +496,108 @@ esac
                 return _FakeHTTPResponse(archive_bytes)
             raise AssertionError(f"Unexpected URL: {url}")
 
-        with patch.object(APP.bridges, "_http_open", side_effect=fake_http):
-            installed = self.call("bridge_install", {"target": "raea", "accept_license": True})
-        self.assertTrue(installed["ok"], installed)
-        self.assertTrue(installed["installed"])
-        self.assertFalse(installed["reused"])
-        self.assertTrue(installed["shared"])
-        self.assertEqual(installed["version"], "v0.2.0")
-        self.assertEqual(installed["sha256"], archive_sha)
-        self.assertTrue(installed["smoke_check"]["passed"])
+        def win_fake_raea_proc(cmd, *, cwd=None, env=None, timeout=60):
+            bin_dir = Path(cmd[0]).parent
+            self.assertTrue((bin_dir / "libraea_bundle.so").is_file())
+            if cmd[1] == "--version":
+                return {"command": [str(p) for p in cmd], "returncode": 0, "stdout": "raea 0.2.0\n", "stderr": ""}
+            if cmd[1] == "check":
+                self.assertTrue(Path(cmd[2]).is_file())
+                return {"command": [str(p) for p in cmd], "returncode": 0, "stdout": f"raea check OK: {cmd[2]}\n", "stderr": ""}
+            if cmd[1] == "render":
+                self.assertTrue(Path(cmd[2]).is_file())
+                Path(cmd[4]).write_bytes(f"FTYPMP4_FAKE_RENDER_{Path(cmd[2]).name}".encode("utf-8"))
+                return {"command": [str(p) for p in cmd], "returncode": 0, "stdout": f"rendered {cmd[4]}\n", "stderr": ""}
+            raise AssertionError(f"Unexpected raea command: {cmd}")
 
-        # Verify bundle files: bin/raea (0o755), bin/libraea_bundle.so, share/ dotfiles & internal symlink.
-        bin_path = self.shared_dir / "raea" / "bin" / "raea"
-        so_path = self.shared_dir / "raea" / "bin" / "libraea_bundle.so"
-        bun_tag = self.shared_dir / "raea" / "share/raea/sdk/react/js/node_modules/bevy-react/.bun-tag-deadbeef"
-        internal_sym = self.shared_dir / "raea" / "share/raea/sdk/react/js/node_modules/.bin/bevy-cli"
-        self.assertTrue(bin_path.is_file())
-        self.assertEqual(stat.S_IMODE(bin_path.stat().st_mode) & 0o111, 0o111)
-        self.assertTrue(so_path.is_file())
-        self.assertTrue(bun_tag.is_file())
-        self.assertTrue(internal_sym.is_symlink())
-        self.assertTrue((self.shared_dir / "raea" / "install.json").is_file())
+        proc_ctx = patch.object(APP.bridges, "_run_subprocess", side_effect=win_fake_raea_proc) if os.name == "nt" else nullcontext()
 
-        # bridge_status and runtime_status detect shared raea immediately.
-        with patch.object(APP.exports.shutil, "which", return_value=None):
-            bstat = self.call("bridge_status", read_only=True)
-            rstat = self.call("runtime_status", read_only=True)
-        for st in (bstat, rstat):
-            self.assertTrue(st["ok"], st)
-            self.assertTrue(st["bridges"]["raea"]["ready"])
-            self.assertTrue(st["bridges"]["raea"]["shared"])
-            self.assertEqual(st["bridges"]["raea"]["location"], "shared_runtime")
-            self.assertEqual(st["bridges"]["raea"]["version"], "v0.2.0")
-            self.assertEqual(st["bridges"]["raea"]["path"], str(bin_path))
+        with proc_ctx:
+            with patch.object(APP.bridges, "_http_open", side_effect=fake_http):
+                installed = self.call("bridge_install", {"target": "raea", "accept_license": True})
+            self.assertTrue(installed["ok"], installed)
+            self.assertTrue(installed["installed"])
+            self.assertFalse(installed["reused"])
+            self.assertTrue(installed["shared"])
+            self.assertEqual(installed["version"], "v0.2.0")
+            self.assertEqual(installed["sha256"], archive_sha)
+            self.assertTrue(installed["smoke_check"]["passed"])
 
-        # Second studio data_dir sharing the same _shared_runtimes reuses without HTTP download.
-        other_studio_data = Path(self.tmp.name) / "motion_studio_data"
-        other_studio_data.mkdir()
-        with patch.object(APP.bridges, "_http_open", side_effect=AssertionError("Should reuse without HTTP")):
-            reused = self.call(
-                "bridge_install",
-                {"target": "raea", "accept_license": True},
-                data_dir=str(other_studio_data),
-            )
-        self.assertTrue(reused["ok"], reused)
-        self.assertTrue(reused["reused"])
-        self.assertTrue(reused["shared"])
-        self.assertEqual(reused["path"], str(bin_path))
+            # Verify bundle files: bin/raea (0o755 on POSIX), bin/libraea_bundle.so, share/ dotfiles & internal symlink.
+            bin_path = self.shared_dir / "raea" / "bin" / "raea"
+            so_path = self.shared_dir / "raea" / "bin" / "libraea_bundle.so"
+            bun_tag = self.shared_dir / "raea" / "share/raea/sdk/react/js/node_modules/bevy-react/.bun-tag-deadbeef"
+            internal_sym = self.shared_dir / "raea" / "share/raea/sdk/react/js/node_modules/.bin/bevy-cli"
+            self.assertTrue(bin_path.is_file())
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(bin_path.stat().st_mode) & 0o111, 0o111)
+                self.assertTrue(internal_sym.is_symlink())
+            self.assertTrue(so_path.is_file())
+            self.assertTrue(bun_tag.is_file())
+            receipt_path = self.shared_dir / "raea" / "install.json"
+            self.assertTrue(receipt_path.is_file())
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            self.assertIs(receipt["managed"], True)
+            self.assertEqual(receipt["backend"], "raea")
+            self.assertEqual(receipt["install_root"], str(self.shared_dir / "raea"))
+            self.assertEqual(receipt["entrypoint_path"], str(bin_path))
 
-        # Live bridge_run export_and_render + raea check.
-        run_res = self.call("bridge_run", {
-            "project_id": "raea-demo",
-            "target": "raea",
-            "action": "export_and_render",
-            "run_check": True,
-            "fps": 30,
-            "duration_frames": 60,
-        })
-        self.assertTrue(run_res["ok"], run_res)
-        self.assertTrue(run_res["success"], run_res)
-        self.assertEqual(run_res["returncode"], 0)
-        self.assertTrue(run_res["output_exists"])
-        self.assertGreater(run_res["output_size_bytes"], 0)
-        self.assertEqual(len(run_res["output_sha256"]), 64)
-        self.assertEqual(run_res["check_result"]["returncode"], 0)
-        self.assertIn("raea check OK", run_res["check_result"]["stdout"])
-        edit_tsx = Path(run_res["entry_path"]).read_text(encoding="utf-8")
-        self.assertIn('from "raea"', edit_tsx)
-        self.assertIn("registerRoot", edit_tsx)
-        self.assertIn("Valkyrie Hyper-Racer", edit_tsx)
+            # bridge_status and runtime_status detect shared raea immediately.
+            with patch.object(APP.exports.shutil, "which", return_value=None):
+                bstat = self.call("bridge_status", read_only=True)
+                rstat = self.call("runtime_status", read_only=True)
+            for st in (bstat, rstat):
+                self.assertTrue(st["ok"], st)
+                self.assertTrue(st["bridges"]["raea"]["ready"])
+                self.assertTrue(st["bridges"]["raea"]["shared"])
+                self.assertEqual(st["bridges"]["raea"]["location"], "shared_runtime")
+                self.assertEqual(st["bridges"]["raea"]["version"], "v0.2.0")
+                self.assertEqual(st["bridges"]["raea"]["path"], str(bin_path))
 
-        # Remove shared raea and verify bridge_status flips back to ready=False.
-        removed = self.call("bridge_remove", {"target": "raea"})
-        self.assertTrue(removed["ok"], removed)
-        self.assertTrue(removed["removed"])
-        self.assertTrue(removed["shared"])
-        with patch.object(APP.exports.shutil, "which", return_value=None):
-            after = self.call("bridge_status", read_only=True)
-        self.assertFalse(after["bridges"]["raea"]["ready"])
+            # Second studio data_dir sharing the same _shared_runtimes reuses without HTTP download.
+            other_studio_data = Path(self.tmp.name) / "motion_studio_data"
+            other_studio_data.mkdir()
+            with patch.object(APP.bridges, "_http_open", side_effect=AssertionError("Should reuse without HTTP")):
+                reused = self.call(
+                    "bridge_install",
+                    {"target": "raea", "accept_license": True},
+                    data_dir=str(other_studio_data),
+                )
+            self.assertTrue(reused["ok"], reused)
+            self.assertTrue(reused["reused"])
+            self.assertTrue(reused["shared"])
+            self.assertEqual(reused["path"], str(bin_path))
+
+            # Live bridge_run export_and_render + raea check.
+            run_res = self.call("bridge_run", {
+                "project_id": "raea-demo",
+                "target": "raea",
+                "action": "export_and_render",
+                "run_check": True,
+                "fps": 30,
+                "duration_frames": 60,
+            })
+            self.assertTrue(run_res["ok"], run_res)
+            self.assertTrue(run_res["success"], run_res)
+            self.assertEqual(run_res["returncode"], 0)
+            self.assertTrue(run_res["output_exists"])
+            self.assertGreater(run_res["output_size_bytes"], 0)
+            self.assertEqual(len(run_res["output_sha256"]), 64)
+            self.assertEqual(run_res["check_result"]["returncode"], 0)
+            self.assertIn("raea check OK", run_res["check_result"]["stdout"])
+            edit_tsx = Path(run_res["entry_path"]).read_text(encoding="utf-8")
+            self.assertIn('from "raea"', edit_tsx)
+            self.assertIn("registerRoot", edit_tsx)
+            self.assertIn("Valkyrie Hyper-Racer", edit_tsx)
+
+            # Remove shared raea and verify bridge_status flips back to ready=False.
+            removed = self.call("bridge_remove", {"target": "raea"})
+            self.assertTrue(removed["ok"], removed)
+            self.assertTrue(removed["removed"])
+            self.assertTrue(removed["shared"])
+            with patch.object(APP.exports.shutil, "which", return_value=None):
+                after = self.call("bridge_status", read_only=True)
+            self.assertFalse(after["bridges"]["raea"]["ready"])
 
     def test_raea_unsafe_tar_archives_rejected(self):
         # 1. Escaping symlink
@@ -617,45 +692,59 @@ exit 1
         self.assertFalse(bad_res["ok"])
         self.assertEqual(bad_res["error"]["code"], "checksum_mismatch")
 
+        def win_fake_godot_proc(cmd, *, cwd=None, env=None, timeout=60):
+            if cmd[1] == "--version":
+                return {"command": [str(p) for p in cmd], "returncode": 0, "stdout": "4.8.stable.official.abcdef123\n", "stderr": ""}
+            if cmd[1] == "--headless" and cmd[2] == "--path":
+                proj = Path(cmd[3])
+                self.assertTrue((proj / "project.godot").is_file())
+                self.assertTrue((proj / "main.tscn").is_file())
+                self.assertTrue((proj / "main.gd").is_file())
+                return {"command": [str(p) for p in cmd], "returncode": 0, "stdout": "Godot Engine v4.8.stable - Headless OK\nScene loaded: Main\n", "stderr": ""}
+            raise AssertionError(f"Unexpected godot command: {cmd}")
+
+        proc_ctx = patch.object(APP.bridges, "_run_subprocess", side_effect=win_fake_godot_proc) if os.name == "nt" else nullcontext()
+
         # Now install with valid SHA512-SUMS.txt.
-        with patch.object(APP.bridges, "_http_open", side_effect=fake_http):
-            installed = self.call("bridge_install", {"target": "godot", "accept_license": True})
-        self.assertTrue(installed["ok"], installed)
-        self.assertTrue(installed["installed"])
-        self.assertFalse(installed["shared"])
-        self.assertEqual(installed["version"], "4.8-stable")
-        godot_bin = self.data_dir / "runtime" / "godot" / "bin" / "godot4"
-        self.assertTrue(godot_bin.is_file())
-        self.assertTrue((self.data_dir / "runtime" / "godot" / "install.json").is_file())
+        with proc_ctx:
+            with patch.object(APP.bridges, "_http_open", side_effect=fake_http):
+                installed = self.call("bridge_install", {"target": "godot", "accept_license": True})
+            self.assertTrue(installed["ok"], installed)
+            self.assertTrue(installed["installed"])
+            self.assertFalse(installed["shared"])
+            self.assertEqual(installed["version"], "4.8-stable")
+            godot_bin = self.data_dir / "runtime" / "godot" / "bin" / "godot4"
+            self.assertTrue(godot_bin.is_file())
+            self.assertTrue((self.data_dir / "runtime" / "godot" / "install.json").is_file())
 
-        with patch.object(APP.exports.shutil, "which", return_value=None):
-            status = self.call("bridge_status", read_only=True)
-        self.assertTrue(status["bridges"]["godot"]["ready"])
-        self.assertEqual(status["bridges"]["godot"]["location"], "app_runtime")
-        self.assertEqual(status["bridges"]["godot"]["version"], "4.8-stable")
+            with patch.object(APP.exports.shutil, "which", return_value=None):
+                status = self.call("bridge_status", read_only=True)
+            self.assertTrue(status["bridges"]["godot"]["ready"])
+            self.assertEqual(status["bridges"]["godot"]["location"], "app_runtime")
+            self.assertEqual(status["bridges"]["godot"]["version"], "4.8-stable")
 
-        # Live bridge_run export_and_verify.
-        run_res = self.call("bridge_run", {
-            "project_id": "godot-demo",
-            "target": "godot",
-            "action": "export_and_verify",
-        })
-        self.assertTrue(run_res["ok"], run_res)
-        self.assertTrue(run_res["success"], run_res)
-        self.assertEqual(run_res["returncode"], 0)
-        self.assertIn("Headless OK", run_res["stdout"])
-        export_dir = Path(run_res["workspace_dir"])
-        self.assertTrue((export_dir / "project.godot").is_file())
-        self.assertTrue((export_dir / "main.tscn").is_file())
-        self.assertTrue((export_dir / "main.gd").is_file())
+            # Live bridge_run export_and_verify.
+            run_res = self.call("bridge_run", {
+                "project_id": "godot-demo",
+                "target": "godot",
+                "action": "export_and_verify",
+            })
+            self.assertTrue(run_res["ok"], run_res)
+            self.assertTrue(run_res["success"], run_res)
+            self.assertEqual(run_res["returncode"], 0)
+            self.assertIn("Headless OK", run_res["stdout"])
+            export_dir = Path(run_res["workspace_dir"])
+            self.assertTrue((export_dir / "project.godot").is_file())
+            self.assertTrue((export_dir / "main.tscn").is_file())
+            self.assertTrue((export_dir / "main.gd").is_file())
 
-        # Remove Godot and verify status flips back to ready=False.
-        removed = self.call("bridge_remove", {"target": "godot"})
-        self.assertTrue(removed["ok"])
-        self.assertTrue(removed["removed"])
-        with patch.object(APP.exports.shutil, "which", return_value=None):
-            after = self.call("bridge_status", read_only=True)
-        self.assertFalse(after["bridges"]["godot"]["ready"])
+            # Remove Godot and verify status flips back to ready=False.
+            removed = self.call("bridge_remove", {"target": "godot"})
+            self.assertTrue(removed["ok"])
+            self.assertTrue(removed["removed"])
+            with patch.object(APP.exports.shutil, "which", return_value=None):
+                after = self.call("bridge_status", read_only=True)
+            self.assertFalse(after["bridges"]["godot"]["ready"])
 
     def test_js_packs_install_detect_and_remove(self):
         recorded_calls = []
@@ -663,6 +752,7 @@ exit 1
         def fake_subprocess_run(cmd, cwd=None, env=None, capture_output=True, text=True, timeout=60, check=False):
             recorded_calls.append((cmd, env))
             self.assertEqual(cmd[1], "install")
+            self.assertIn("--ignore-scripts", cmd)
             self.assertIn("--prefix", cmd)
             self.assertIn("--cache", cmd)
             self.assertIn("--no-audit", cmd)
@@ -687,6 +777,7 @@ exit 1
             })
             self.assertTrue(res_one["ok"], res_one)
             self.assertTrue(res_one["installed"])
+            self.assertEqual(res_one["install_method"], "npm")
             self.assertTrue(res_one["packs"]["rapier"]["ready"])
             self.assertEqual(res_one["packs"]["rapier"]["package"], "@dimforge/rapier3d-compat")
 
@@ -837,7 +928,10 @@ exit 1
         self.assertTrue((ws / "serve.py").is_file())
         # Zero-bloat design: serve.py mounts the shared SDK directly instead of duplicating ~16 MB per export!
         self.assertFalse((ws / "vendor").exists())
-        self.assertIn(str(self.shared_dir / "raysynapse" / "sdk"), (ws / "serve.py").read_text(encoding="utf-8"))
+        self.assertIn(
+            json.dumps(str(self.shared_dir / "raysynapse" / "sdk")),
+            (ws / "serve.py").read_text(encoding="utf-8"),
+        )
 
         # Sibling viewer directory in _shared_runtimes/raysynapse/viewer must survive SDK removal
         sibling_viewer = self.shared_dir / "raysynapse" / "viewer"
@@ -859,6 +953,295 @@ exit 1
                            self.call("runtime_status"), self.call("bridge_status")):
                 self.assertLess(len(json.dumps(result, ensure_ascii=True).encode()), APP.RESPONSE_BYTES)
         self.assertEqual([item for item in seen if issubclass(item.category, ResourceWarning)], [])
+
+    def test_ui_serialized_entity_payload_and_script_reconciliation(self):
+        self.create_project(template="threejs_3d", project_id="ui-sync")
+        sc = self.call(
+            "script_write",
+            {
+                "project_id": "ui-sync",
+                "path": "behaviors/hover.json",
+                "content": json.dumps({"velocity": [30, 0, 0], "spin": 1.2}),
+                "expected_revision": 1,
+            },
+        )
+        self.assertTrue(sc["ok"], sc)
+        asset = self.call(
+            "asset_import",
+            {
+                "project_id": "ui-sync",
+                "kind": "material",
+                "asset_id": "neon-mat",
+                "procedural": {"color": "#38bdf8"},
+                "license": "MIT",
+                "expected_revision": 2,
+            },
+        )
+        self.assertTrue(asset["ok"], asset)
+
+        ui_entity_payload = {
+            "project_id": "ui-sync",
+            "expected_revision": 3,
+            "action": "upsert_entity",
+            "scene_id": "main",
+            "entity_id": "drone_ui_1",
+            "entity": {
+                "id": "drone_ui_1",
+                "name": "Patrol Drone UI",
+                "kind": "enemy",
+                "shape": "sphere",
+                "color": "#fb7185",
+                "visible": True,
+                "position": [24, 40, -10],
+                "velocity": [0, 0, 0],
+                "size": [36, 36, 36],
+                "rotation": 45,
+                "physics": {
+                    "body_type": "dynamic",
+                    "mass": 1.5,
+                    "restitution": 0.25,
+                    "friction": 0.5,
+                    "gravity_scale": 0.8,
+                    "sensor": False,
+                    "collider": {"shape": "sphere"},
+                },
+                "rig": {
+                    "preset": "humanoid",
+                    "clip": "idle",
+                    "speed": 1.25,
+                    "bones": [
+                        {"id": "root", "parent": None, "position": [0, 0, 0]},
+                        {"id": "head", "parent": "root", "position": [0, -18, 0]},
+                    ],
+                    "tracks": [
+                        {"bone_id": "root", "keyframes": [{"t": 0, "angle": 0}, {"t": 0.5, "angle": 0.2}]}
+                    ],
+                },
+                "vfx_preset": "spark",
+                "patrol": {"axis": "x", "min": -80, "max": 80, "speed": 60},
+                "script_id": "behaviors/hover.json",
+                "asset_id": "neon-mat",
+            },
+        }
+        edited = self.call("scene_edit", ui_entity_payload)
+        self.assertTrue(edited["ok"], edited)
+        self.assertEqual(edited["revision"], 4)
+
+        # Also test legacy `script` alias reconciles cleanly to `script_id`
+        alias_edit = self.call(
+            "scene_edit",
+            {
+                "project_id": "ui-sync",
+                "expected_revision": 4,
+                "action": "upsert_entity",
+                "scene_id": "main",
+                "entity_id": "drone_alias",
+                "entity": {
+                    "id": "drone_alias",
+                    "name": "Alias Drone",
+                    "position": [0, 20, 0],
+                    "script": "behaviors/hover.json",
+                },
+            },
+        )
+        self.assertTrue(alias_edit["ok"], alias_edit)
+        alias_ent = next(
+            e for e in alias_edit["project"]["scenes"][0]["entities"] if e["id"] == "drone_alias"
+        )
+        self.assertEqual(alias_ent["script_id"], "behaviors/hover.json")
+
+        plan = self.call("playtest_plan", {"project_id": "ui-sync", "frames": 60})
+        self.assertTrue(plan["ok"], plan)
+        self.assertTrue(plan["passed"], plan["issues"])
+
+        preflight = self.call("preflight", {"project_id": "ui-sync"})
+        self.assertTrue(preflight["ok"], preflight)
+        self.assertTrue(preflight["export_ready"], preflight["issues"])
+
+    def test_bridge_run_output_dir_guards_and_vendor_preservation(self):
+        self.create_project(template="raysynapse_3d", project_id="rs-guard")
+        sdk_dir = self.shared_dir / "raysynapse" / "sdk"
+        (sdk_dir / "dist").mkdir(parents=True, exist_ok=True)
+        (sdk_dir / "package.json").write_text(json.dumps({"name": "raysynapse", "version": "0.1.0"}), encoding="utf-8")
+        (sdk_dir / "dist" / "index.js").write_text("export const createRenderer = async () => ({});\n", encoding="utf-8")
+        (sdk_dir / "dist" / "raysynapse.js").write_text("export default {};\n", encoding="utf-8")
+        (sdk_dir / "install.json").write_text(json.dumps({"version": "0.1.0", "target": "raysynapse"}), encoding="utf-8")
+
+        # 1. Existing non-empty directory with unrelated vendor/ must be refused and untouched.
+        existing_repo = Path(self.tmp.name) / "existing_user_repo"
+        (existing_repo / "vendor").mkdir(parents=True)
+        keep_file = existing_repo / "vendor" / "keep.txt"
+        keep_file.write_text("do-not-delete", encoding="utf-8")
+        refused = self.call(
+            "bridge_run",
+            {
+                "project_id": "rs-guard",
+                "target": "raysynapse",
+                "action": "export_project",
+                "output_dir": str(existing_repo),
+            },
+        )
+        self.assertFalse(refused["ok"])
+        self.assertEqual(refused["error"]["status"], 409)
+        self.assertEqual(refused["error"]["code"], "output_exists")
+        self.assertEqual(keep_file.read_text(encoding="utf-8"), "do-not-delete")
+
+        # 2. Empty dedicated directory succeeds, writes marker, and allows re-export.
+        dedicated = Path(self.tmp.name) / "dedicated_rs_export"
+        dedicated.mkdir()
+        first = self.call(
+            "bridge_run",
+            {
+                "project_id": "rs-guard",
+                "target": "raysynapse",
+                "action": "export_project",
+                "output_dir": str(dedicated),
+            },
+        )
+        self.assertTrue(first["ok"], first)
+        self.assertTrue((dedicated / APP.bridges.EXPORT_MARKER_NAME).is_file())
+
+        # Legacy vendor/raysynapse is cleaned up on re-export while vendor/other.txt is preserved!
+        (dedicated / "vendor" / "raysynapse").mkdir(parents=True)
+        (dedicated / "vendor" / "raysynapse" / "old.js").write_text("old", encoding="utf-8")
+        other_vendor = dedicated / "vendor" / "other.txt"
+        other_vendor.write_text("keep-me", encoding="utf-8")
+        second = self.call(
+            "bridge_run",
+            {
+                "project_id": "rs-guard",
+                "target": "raysynapse",
+                "action": "export_project",
+                "output_dir": str(dedicated),
+            },
+        )
+        self.assertTrue(second["ok"], second)
+        self.assertFalse((dedicated / "vendor" / "raysynapse").exists())
+        self.assertEqual(other_vendor.read_text(encoding="utf-8"), "keep-me")
+
+    def test_mutating_tools_preserve_temp_environment(self):
+        sentinel_tmp = str(Path(self.tmp.name) / "custom_portable_tmp")
+        with patch.dict(os.environ, {"TMPDIR": sentinel_tmp, "TEMP": sentinel_tmp, "TMP": sentinel_tmp}):
+            self.create_project(project_id="tmp-check")
+            edited = self.call(
+                "scene_edit",
+                {
+                    "project_id": "tmp-check",
+                    "expected_revision": 1,
+                    "operation": "add_entity",
+                    "entity": {"id": "e1", "name": "E1"},
+                },
+            )
+            self.assertTrue(edited["ok"], edited)
+            self.assertEqual(os.environ["TMPDIR"], sentinel_tmp)
+            self.assertEqual(os.environ["TEMP"], sentinel_tmp)
+            self.assertEqual(os.environ["TMP"], sentinel_tmp)
+
+    def test_godot_fails_closed_without_checksum_asset(self):
+        release_without_checksum = json.dumps({
+            "tag_name": "4.8-stable",
+            "assets": [
+                {
+                    "name": "Godot_v4.8-stable_linux.x86_64.zip",
+                    "browser_download_url": "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip",
+                }
+            ],
+        }).encode("utf-8")
+        with patch.object(
+            APP.bridges,
+            "_http_open",
+            side_effect=lambda req, timeout=120: _FakeHTTPResponse(release_without_checksum),
+        ):
+            res = self.call("bridge_install", {"target": "godot", "accept_license": True})
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"]["status"], 502)
+        self.assertEqual(res["error"]["code"], "checksum_missing")
+        self.assertFalse((self.data_dir / "runtime" / "godot").exists())
+
+    def test_all_installers_require_explicit_accept_license_true(self):
+        cases = [
+            {"target": "raea"},
+            {"target": "raea", "accept_license": False},
+            {"target": "godot"},
+            {"target": "godot", "accept_license": False},
+            {"target": "raysynapse"},
+            {"target": "raysynapse", "accept_license": False},
+            {"target": "js_pack", "package_name": "three"},
+            {"target": "js_pack", "package_name": "three", "accept_license": False},
+        ]
+        for args in cases:
+            with self.subTest(args=args):
+                res = self.call("bridge_install", args)
+                self.assertFalse(res["ok"], res)
+                self.assertEqual(res["error"]["status"], 400)
+                self.assertEqual(res["error"]["code"], "license_required")
+
+    def test_safe_extract_npm_tgz_sensitive_dotfiles_and_registry_staging(self):
+        for bad_name in (".env", "./.env", ".env.local", ".ssh/id_rsa", "./.ssh/id_rsa", ".git/config"):
+            with self.subTest(bad_name=bad_name):
+                buf = io.BytesIO()
+                with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+                    ti = tarfile.TarInfo(bad_name)
+                    ti.size = 6
+                    tf.addfile(ti, io.BytesIO(b"secret"))
+                tgz = Path(self.tmp.name) / f"bad_{hashlib.sha256(bad_name.encode()).hexdigest()[:8]}.tgz"
+                tgz.write_bytes(buf.getvalue())
+                dest = Path(self.tmp.name) / f"out_{hashlib.sha256(bad_name.encode()).hexdigest()[:8]}"
+                dest.mkdir()
+                with self.assertRaises(APP.storage.StudioError) as ctx:
+                    APP.bridges._safe_extract_npm_tgz(tgz, dest)
+                self.assertEqual(ctx.exception.info["code"], "unsafe_archive_entry")
+
+        # Pure-Python registry fallback: multi-token SRI, mkdtemp staging, zero ResourceWarnings, install_method output
+        good_buf = io.BytesIO()
+        with tarfile.open(fileobj=good_buf, mode="w:gz") as tf:
+            pkg_bytes = json.dumps({"name": "three", "version": "0.170.0"}).encode("utf-8")
+            ti = tarfile.TarInfo("./package/package.json")
+            ti.size = len(pkg_bytes)
+            tf.addfile(ti, io.BytesIO(pkg_bytes))
+        tgz_bytes = good_buf.getvalue()
+        sri_sha512 = "sha512-" + base64.b64encode(hashlib.sha512(tgz_bytes).digest()).decode("ascii")
+        meta_json = json.dumps({
+            "name": "three",
+            "version": "0.170.0",
+            "dist": {
+                "tarball": "https://registry.npmjs.org/three/-/three-0.170.0.tgz",
+                "integrity": f"sha256-ignored {sri_sha512}",
+            },
+        }).encode("utf-8")
+
+        def fake_registry_http(req, timeout=120):
+            if req.full_url.endswith("/latest"):
+                return _FakeHTTPResponse(meta_json)
+            return _FakeHTTPResponse(tgz_bytes)
+
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always", ResourceWarning)
+            with patch.object(APP.exports.shutil, "which", return_value=None), \
+                 patch.object(APP.bridges, "_http_open", side_effect=fake_registry_http):
+                res = self.call("bridge_install", {"target": "js_pack", "package_name": "three", "accept_license": True})
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["install_method"], "registry_tarball")
+        self.assertTrue(res["packs"]["three"]["ready"])
+        self.assertEqual([item for item in seen if issubclass(item.category, ResourceWarning)], [])
+
+    def test_portable_drive_paths_and_sqlite_wal_busy_timeout(self):
+        # Relocated non-C: drives are accepted; C: and system paths are rejected
+        for ok_path in ("D:/games/demo", "/mnt/f/games/demo"):
+            resolved = APP.storage.contained_path(ok_path)
+            self.assertTrue(resolved.is_absolute())
+        for bad_path in ("C:/bad", "/mnt/c/bad", "/etc/passwd"):
+            with self.assertRaises(APP.storage.StudioError):
+                APP.storage.contained_path(bad_path)
+
+        self.create_project(project_id="wal-check")
+        db_file = self.data_dir / "game_studio.sqlite3"
+        with APP.storage.database(db_file, write=False) as conn:
+            self.assertIsNotNone(conn)
+            jm = conn.execute("PRAGMA journal_mode").fetchone()[0]
+            bt = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+            self.assertEqual(jm.lower(), "wal")
+            self.assertEqual(bt, 30000)
 
 
 if __name__ == "__main__":

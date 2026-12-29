@@ -174,14 +174,42 @@ def physics_valid(physics):
         "dynamic", "fixed", "static", "kinematic", "kinematic_position_based", "kinematic_velocity_based",
     ):
         return False
-    for field, limits in {"mass": (0.001, 10_000), "restitution": (0, 1), "friction": (0, 10)}.items():
+    for field, limits in {
+        "mass": (0.001, 10_000),
+        "restitution": (0, 1),
+        "friction": (0, 10),
+        "gravity_scale": (-100, 100),
+    }.items():
         if field in physics and not number(physics[field], *limits):
             return False
+    if "sensor" in physics and type(physics["sensor"]) is not bool:
+        return False
     return "collider" not in physics or collider_valid(physics["collider"])
+
+
+def patrol_valid(patrol):
+    if not isinstance(patrol, dict):
+        return False
+    if patrol.keys() - {"axis", "min", "max", "speed"}:
+        return False
+    if "axis" in patrol and patrol["axis"] not in ("x", "y", "z"):
+        return False
+    for field in ("min", "max"):
+        if field in patrol and not number(patrol[field]):
+            return False
+    if "speed" in patrol and not number(patrol["speed"], 0, WORLD_LIMIT):
+        return False
+    return True
 
 
 def rig_valid(rig):
     if not isinstance(rig, dict) or not isinstance(bones := rig.get("bones"), list) or not 1 <= len(bones) <= 64:
+        return False
+    if "preset" in rig and (not isinstance(rig["preset"], str) or len(rig["preset"]) > 64):
+        return False
+    if "clip" in rig and (not isinstance(rig["clip"], str) or len(rig["clip"]) > 64):
+        return False
+    if "speed" in rig and not number(rig["speed"], 0.01, 100):
         return False
     parents = {}
     for bone in bones:
@@ -227,6 +255,16 @@ def validate_entity(entity):
     for key in ("position", "velocity", "size"):
         if key in entity and not vector(entity[key], minimum=0.001 if key == "size" else -WORLD_LIMIT):
             raise invalid(f"Entity {key} must be a bounded 2D or 3D vector.")
+    if "rotation" in entity and not number(entity["rotation"], -36_000, 36_000):
+        raise invalid("Entity rotation must be a bounded number.")
+    if "visible" in entity and type(entity["visible"]) is not bool:
+        raise invalid("Entity visible must be a boolean.")
+    if "shape" in entity and (not isinstance(entity["shape"], str) or len(entity["shape"]) > 64):
+        raise invalid("Entity shape must be a short string.")
+    if "vfx_preset" in entity and (not isinstance(entity["vfx_preset"], str) or len(entity["vfx_preset"]) > 80):
+        raise invalid("Entity vfx_preset must be a short string.")
+    if "patrol" in entity and not patrol_valid(entity["patrol"]):
+        raise invalid("Invalid patrol specification.")
     if "physics" in entity and not physics_valid(entity["physics"]):
         raise invalid("Invalid physics body or collider.")
     if "collider" in entity and not collider_valid(entity["collider"]):
@@ -293,7 +331,19 @@ def scene_edit(project, arguments):
     entity_data = arguments.get("entity", changes if target == "entity" else {})
     entity_id = identifier(arguments.get("entity_id", entity_data.get("id")), "Entity ID")
     if target == "entity":
-        edit_record(scene["entities"], entity_id, operation, changes, {"position": [0, 0, 0]}, validate_entity)
+        normalized_changes = dict(changes)
+        if operation != "delete":
+            has_script = "script" in normalized_changes
+            has_script_id = "script_id" in normalized_changes
+            if has_script and has_script_id and normalized_changes["script"] != normalized_changes["script_id"]:
+                raise invalid("Provide matching script and script_id values, or only one.")
+            if has_script and not has_script_id:
+                normalized_changes["script_id"] = normalized_changes["script"]
+            elif has_script_id and not has_script:
+                existing_ent = find_record(scene["entities"], entity_id)
+                if existing_ent is not None and "script" in existing_ent:
+                    normalized_changes["script"] = normalized_changes["script_id"]
+        edit_record(scene["entities"], entity_id, operation, normalized_changes, {"position": [0, 0, 0]}, validate_entity)
         return
     entity = find_record(scene["entities"], entity_id)
     if entity is None:
@@ -490,7 +540,7 @@ def simulation_state(project, frames):
                 x, y, _ = position
                 platforms.append((x - size[0] / 2, x + size[0] / 2, y - size[1] / 2))
             else:
-                script_id = entity.get("script_id")
+                script_id = entity.get("script_id") or entity.get("script")
                 behavior = behaviors.get(script_id, {}) if isinstance(script_id, str) else {}
                 velocity = xyz(behavior.get("velocity", entity.get("velocity", [0, 0])))
                 gravity = platformer and (body == "dynamic" or entity.get("kind") == "player")
@@ -546,10 +596,12 @@ def inspect_project(project, frames=0):
                       if project["mode"] == "2d" else all(abs(value) <= WORLD_LIMIT for value in position))
             if not inside:
                 issues.append({"check": "bounds", "message": "Entity starts outside scene bounds.", **where})
-            for field, ids in (("asset_id", asset_ids), ("script_id", script_ids)):
-                reference = entity.get(field)
-                if reference is not None and (not isinstance(reference, str) or reference not in ids):
-                    issues.append({"check": "missing_reference", "message": f"Entity references an unavailable {field}.", **where})
+            asset_ref = entity.get("asset_id")
+            if asset_ref is not None and (not isinstance(asset_ref, str) or asset_ref not in asset_ids):
+                issues.append({"check": "missing_reference", "message": "Entity references an unavailable asset_id.", **where})
+            script_ref = entity.get("script_id") if "script_id" in entity else entity.get("script")
+            if script_ref is not None and (not isinstance(script_ref, str) or script_ref not in script_ids):
+                issues.append({"check": "missing_reference", "message": "Entity references an unavailable script_id.", **where})
     for script in project["scripts"]:
         counts["scripts"] += 1
         if issue := script_issue(script):

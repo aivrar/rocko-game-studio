@@ -1,6 +1,6 @@
 # Co-driving Rocko Game Studio
 
-Use this guide when an orchestrator or worker is asked to inspect, modify, install optional runtimes, or run live exports through Rocko Game Studio v0.3.2. The tool schemas in `rocko-app.json` define the exact accepted fields.
+Use this guide when an orchestrator or worker is asked to inspect, modify, install optional runtimes, or run live exports through Rocko Game Studio v0.3.3. The tool schemas in `rocko-app.json` define the exact accepted fields.
 
 ## Start with a read
 
@@ -41,7 +41,7 @@ When the user explicitly asks to install or run an optional engine or JS pack:
   - Remove with `bridge_remove(target="raea")`.
 
 - **Godot 4 (`godotengine/godot`, `MIT`):**
-  - Install with `bridge_install(target="godot", accept_license=True)`: downloads the latest `Godot_v*_linux.x86_64.zip` from GitHub releases into `<data_dir>/runtime/godot/`, verifies SHA-256 or `SHA512-SUMS.txt` when present, extracts `bin/godot4`, verifies `--version`, and writes `install.json`.
+  - Install with `bridge_install(target="godot", accept_license=True)`: downloads the latest `Godot_v*_linux.x86_64.zip` from GitHub releases into `<data_dir>/runtime/godot/`, verifies SHA-256 or `SHA512-SUMS.txt` strictly (failing closed if no checksum asset matches), extracts `bin/godot4`, verifies `--version`, and writes `install.json`.
   - Execute live with `bridge_run(project_id=..., target="godot", action="export_and_verify")`: writes `project.godot`, `main.tscn`, and `main.gd` to `<data_dir>/exports/<project_id>/godot/` and runs `godot4 --headless --path <dir> --quit`, returning real `stdout`, `stderr`, and `returncode`.
   - Remove with `bridge_remove(target="godot")`.
 

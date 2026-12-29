@@ -3,7 +3,6 @@
 import importlib.machinery
 import importlib.util
 import json
-import os
 import sqlite3
 import sys
 import types
@@ -36,7 +35,7 @@ engine = sys.modules[f"{_PACKAGE}.engine"]
 bridges = sys.modules[f"{_PACKAGE}.bridges"]
 exports = sys.modules[f"{_PACKAGE}.exports"]
 DB_PATH = storage.DB_PATH
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 RESPONSE_BYTES = 36_000
 MANIFEST = json.loads((_SRC.parent / "rocko-app.json").read_text(encoding="utf-8"))
 SCHEMAS = {tool["name"]: tool["input_schema"] for tool in MANIFEST["tools"]}
@@ -351,7 +350,7 @@ def _handle(tool, arguments, context, session_action):
             which_fn=exports.shutil.which,
         )
     output = storage.contained_path(arguments["output_dir"])
-    if output in storage.ROOTS or (project.get("root") and Path(project["root"]).is_relative_to(output)):
+    if storage.is_forbidden_export_root(output) or (project.get("root") and Path(project["root"]).is_relative_to(output)):
         raise storage.invalid("Choose a dedicated export directory.")
     return {"project_id": project_id, **exports.export_project(project, output)}
 
@@ -377,9 +376,6 @@ def invoke(tool: str, arguments: dict, context: dict | None = None) -> dict:
         write = write or (session_action is not None and session_action != "get")
         if context.get("read_only") and write:
             raise storage.StudioError(403, "read_only", "This operation requires a writable context.")
-        if write:
-            for key in ("TMPDIR", "TEMP", "TMP"):
-                os.environ[key] = "/tmp"
         return _response({"ok": True, **_handle(tool, arguments, context, session_action)})
     except storage.StudioError as error:
         return {"ok": False, "status": error.status, "error": error.info}

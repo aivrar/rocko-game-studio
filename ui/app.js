@@ -234,15 +234,25 @@ function serializeEntityForBackend(ent, project) {
   if (rig) {
     out.rig = rig;
   }
-  if (ent.vfx_preset) {
-    out.vfx_preset = String(ent.vfx_preset);
+  const vfxPreset = String(ent.vfx_preset || '').trim().slice(0, 80);
+  if (vfxPreset) {
+    out.vfx_preset = vfxPreset;
   }
-  if (ent.patrol) {
-    out.patrol = ent.patrol;
+  if (ent.patrol && typeof ent.patrol === 'object') {
+    const axis = ['x', 'y', 'z'].includes(ent.patrol.axis) ? ent.patrol.axis : 'x';
+    const pMin = clampNum(ent.patrol.min, -10000, 10000, 0);
+    const pMax = clampNum(ent.patrol.max, -10000, 10000, 0);
+    out.patrol = {
+      axis,
+      min: Math.min(pMin, pMax),
+      max: Math.max(pMin, pMax),
+      speed: clampNum(ent.patrol.speed, 0, 10000, 60),
+    };
   }
   const scriptList = project?.scripts || [];
-  if (ent.script && scriptList.some((s) => s.path === ent.script || s.name === ent.script)) {
-    const matched = scriptList.find((s) => s.path === ent.script || s.name === ent.script);
+  const rawScript = String(ent.script || ent.script_id || '').trim();
+  if (rawScript && scriptList.some((s) => s.path === rawScript || s.name === rawScript)) {
+    const matched = scriptList.find((s) => s.path === rawScript || s.name === rawScript);
     out.script_id = matched.path || matched.name;
   }
   const assetList = project?.assets || [];
@@ -1147,8 +1157,8 @@ async function installBridgeTarget(target, packageName = null) {
     return;
   }
   const acceptLicense = Boolean(dom.bridgeAcceptLicense?.checked);
-  if (target === 'raea' && !acceptLicense) {
-    addLog('Check the license confirmation box to accept FSL-1.1-ALv2 before installing Raea.', 'warn');
+  if (!acceptLicense) {
+    addLog(`Check the license confirmation box before installing ${label}.`, 'warn');
   }
   const args = { target, accept_license: acceptLicense };
   if (packageName) args.package_name = packageName;

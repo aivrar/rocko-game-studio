@@ -3,7 +3,7 @@
   "app_id": "rocko-game-studio",
   "name": "Rocko Game Studio",
   "description": "Co-driven 2D and 3D game workbench with portable Canvas exports and 1-click install/live run bridges for Raea, Godot 4, RaySynapse WebGPU, and JS engine packs.",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "tier": 2,
   "isolate_from_shared": true,
   "uses_rocko_components": [],
@@ -346,81 +346,49 @@
           "entity": {
             "type": "object",
             "properties": {
-              "id": {
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              },
-              "kind": {
-                "type": "string"
-              },
-              "color": {
-                "type": "string"
-              },
-              "position": {
-                "type": "array",
-                "items": {
-                  "type": "number"
-                }
-              },
-              "velocity": {
-                "type": "array",
-                "items": {
-                  "type": "number"
-                }
-              },
-              "size": {
-                "type": "array",
-                "items": {
-                  "type": "number"
-                }
-              },
-              "script": {
-                "type": "string"
-              },
-              "vfx": {
-                "type": "string"
-              },
-              "sfx": {
-                "type": "string"
-              },
-              "asset_id": {
-                "type": "string"
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "kind": { "type": "string" },
+              "shape": { "type": "string" },
+              "color": { "type": "string" },
+              "visible": { "type": "boolean" },
+              "position": { "type": "array", "items": { "type": "number" } },
+              "velocity": { "type": "array", "items": { "type": "number" } },
+              "size": { "type": "array", "items": { "type": "number" } },
+              "rotation": { "type": "number" },
+              "script": { "type": "string" },
+              "script_id": { "type": "string" },
+              "vfx": { "type": "string" },
+              "vfx_preset": { "type": "string" },
+              "sfx": { "type": "string" },
+              "asset_id": { "type": "string" },
+              "patrol": {
+                "type": "object",
+                "properties": {
+                  "axis": { "type": "string", "enum": ["x", "y", "z"] },
+                  "min": { "type": "number" },
+                  "max": { "type": "number" },
+                  "speed": { "type": "number" }
+                },
+                "additionalProperties": false
               },
               "physics": {
                 "type": "object",
                 "properties": {
-                  "body_type": {
-                    "type": "string"
-                  },
-                  "type": {
-                    "type": "string"
-                  },
-                  "mass": {
-                    "type": "number"
-                  },
-                  "restitution": {
-                    "type": "number"
-                  },
-                  "friction": {
-                    "type": "number"
-                  },
+                  "body_type": { "type": "string" },
+                  "type": { "type": "string" },
+                  "mass": { "type": "number" },
+                  "restitution": { "type": "number" },
+                  "friction": { "type": "number" },
+                  "gravity_scale": { "type": "number" },
+                  "sensor": { "type": "boolean" },
                   "collider": {
                     "type": "object",
                     "properties": {
-                      "shape": {
-                        "type": "string"
-                      },
-                      "type": {
-                        "type": "string"
-                      },
-                      "radius": {
-                        "type": "number"
-                      },
-                      "height": {
-                        "type": "number"
-                      }
+                      "shape": { "type": "string" },
+                      "type": { "type": "string" },
+                      "radius": { "type": "number" },
+                      "height": { "type": "number" }
                     },
                     "additionalProperties": false
                   }
@@ -430,45 +398,24 @@
               "collider": {
                 "type": "object",
                 "properties": {
-                  "shape": {
-                    "type": "string"
-                  },
-                  "type": {
-                    "type": "string"
-                  },
-                  "radius": {
-                    "type": "number"
-                  },
-                  "height": {
-                    "type": "number"
-                  },
-                  "half_height": {
-                    "type": "number"
-                  },
-                  "size": {
-                    "type": "array",
-                    "items": {
-                      "type": "number"
-                    }
-                  },
-                  "half_extents": {
-                    "type": "array",
-                    "items": {
-                      "type": "number"
-                    }
-                  }
+                  "shape": { "type": "string" },
+                  "type": { "type": "string" },
+                  "radius": { "type": "number" },
+                  "height": { "type": "number" },
+                  "half_height": { "type": "number" },
+                  "size": { "type": "array", "items": { "type": "number" } },
+                  "half_extents": { "type": "array", "items": { "type": "number" } }
                 },
                 "additionalProperties": false
               },
               "rig": {
                 "type": "object",
                 "properties": {
-                  "bones": {
-                    "type": "array"
-                  },
-                  "tracks": {
-                    "type": "array"
-                  }
+                  "preset": { "type": "string" },
+                  "clip": { "type": "string" },
+                  "speed": { "type": "number" },
+                  "bones": { "type": "array" },
+                  "tracks": { "type": "array" }
                 },
                 "additionalProperties": false
               }
@@ -478,51 +425,23 @@
           "physics": {
             "type": "object",
             "properties": {
-              "body_type": {
-                "type": "string"
-              },
-              "type": {
-                "type": "string"
-              },
-              "mass": {
-                "type": "number"
-              },
-              "restitution": {
-                "type": "number"
-              },
-              "friction": {
-                "type": "number"
-              },
+              "body_type": { "type": "string" },
+              "type": { "type": "string" },
+              "mass": { "type": "number" },
+              "restitution": { "type": "number" },
+              "friction": { "type": "number" },
+              "gravity_scale": { "type": "number" },
+              "sensor": { "type": "boolean" },
               "collider": {
                 "type": "object",
                 "properties": {
-                  "shape": {
-                    "type": "string"
-                  },
-                  "type": {
-                    "type": "string"
-                  },
-                  "radius": {
-                    "type": "number"
-                  },
-                  "height": {
-                    "type": "number"
-                  },
-                  "half_height": {
-                    "type": "number"
-                  },
-                  "size": {
-                    "type": "array",
-                    "items": {
-                      "type": "number"
-                    }
-                  },
-                  "half_extents": {
-                    "type": "array",
-                    "items": {
-                      "type": "number"
-                    }
-                  }
+                  "shape": { "type": "string" },
+                  "type": { "type": "string" },
+                  "radius": { "type": "number" },
+                  "height": { "type": "number" },
+                  "half_height": { "type": "number" },
+                  "size": { "type": "array", "items": { "type": "number" } },
+                  "half_extents": { "type": "array", "items": { "type": "number" } }
                 },
                 "additionalProperties": false
               }
@@ -532,126 +451,73 @@
           "collider": {
             "type": "object",
             "properties": {
-              "shape": {
-                "type": "string"
-              },
-              "type": {
-                "type": "string"
-              },
-              "radius": {
-                "type": "number"
-              },
-              "height": {
-                "type": "number"
-              },
-              "half_height": {
-                "type": "number"
-              },
-              "size": {
-                "type": "array",
-                "items": {
-                  "type": "number"
-                }
-              },
-              "half_extents": {
-                "type": "array",
-                "items": {
-                  "type": "number"
-                }
-              }
+              "shape": { "type": "string" },
+              "type": { "type": "string" },
+              "radius": { "type": "number" },
+              "height": { "type": "number" },
+              "half_height": { "type": "number" },
+              "size": { "type": "array", "items": { "type": "number" } },
+              "half_extents": { "type": "array", "items": { "type": "number" } }
             },
             "additionalProperties": false
           },
           "rig": {
             "type": "object",
             "properties": {
-              "bones": {
-                "type": "array"
-              },
-              "tracks": {
-                "type": "array"
-              }
+              "preset": { "type": "string" },
+              "clip": { "type": "string" },
+              "speed": { "type": "number" },
+              "bones": { "type": "array" },
+              "tracks": { "type": "array" }
             },
             "additionalProperties": false
           },
           "patch": {
             "type": "object",
             "properties": {
-              "id": {
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              },
-              "kind": {
-                "type": "string"
-              },
-              "color": {
-                "type": "string"
-              },
-              "position": {
-                "type": "array",
-                "items": {
-                  "type": "number"
-                }
-              },
-              "velocity": {
-                "type": "array",
-                "items": {
-                  "type": "number"
-                }
-              },
-              "size": {
-                "type": "array",
-                "items": {
-                  "type": "number"
-                }
-              },
-              "script": {
-                "type": "string"
-              },
-              "vfx": {
-                "type": "string"
-              },
-              "sfx": {
-                "type": "string"
-              },
-              "asset_id": {
-                "type": "string"
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "kind": { "type": "string" },
+              "shape": { "type": "string" },
+              "color": { "type": "string" },
+              "visible": { "type": "boolean" },
+              "position": { "type": "array", "items": { "type": "number" } },
+              "velocity": { "type": "array", "items": { "type": "number" } },
+              "size": { "type": "array", "items": { "type": "number" } },
+              "rotation": { "type": "number" },
+              "script": { "type": "string" },
+              "script_id": { "type": "string" },
+              "vfx": { "type": "string" },
+              "vfx_preset": { "type": "string" },
+              "sfx": { "type": "string" },
+              "asset_id": { "type": "string" },
+              "patrol": {
+                "type": "object",
+                "properties": {
+                  "axis": { "type": "string", "enum": ["x", "y", "z"] },
+                  "min": { "type": "number" },
+                  "max": { "type": "number" },
+                  "speed": { "type": "number" }
+                },
+                "additionalProperties": false
               },
               "physics": {
                 "type": "object",
                 "properties": {
-                  "body_type": {
-                    "type": "string"
-                  },
-                  "type": {
-                    "type": "string"
-                  },
-                  "mass": {
-                    "type": "number"
-                  },
-                  "restitution": {
-                    "type": "number"
-                  },
-                  "friction": {
-                    "type": "number"
-                  },
+                  "body_type": { "type": "string" },
+                  "type": { "type": "string" },
+                  "mass": { "type": "number" },
+                  "restitution": { "type": "number" },
+                  "friction": { "type": "number" },
+                  "gravity_scale": { "type": "number" },
+                  "sensor": { "type": "boolean" },
                   "collider": {
                     "type": "object",
                     "properties": {
-                      "shape": {
-                        "type": "string"
-                      },
-                      "type": {
-                        "type": "string"
-                      },
-                      "radius": {
-                        "type": "number"
-                      },
-                      "height": {
-                        "type": "number"
-                      }
+                      "shape": { "type": "string" },
+                      "type": { "type": "string" },
+                      "radius": { "type": "number" },
+                      "height": { "type": "number" }
                     },
                     "additionalProperties": false
                   }
@@ -661,45 +527,24 @@
               "collider": {
                 "type": "object",
                 "properties": {
-                  "shape": {
-                    "type": "string"
-                  },
-                  "type": {
-                    "type": "string"
-                  },
-                  "radius": {
-                    "type": "number"
-                  },
-                  "height": {
-                    "type": "number"
-                  },
-                  "half_height": {
-                    "type": "number"
-                  },
-                  "size": {
-                    "type": "array",
-                    "items": {
-                      "type": "number"
-                    }
-                  },
-                  "half_extents": {
-                    "type": "array",
-                    "items": {
-                      "type": "number"
-                    }
-                  }
+                  "shape": { "type": "string" },
+                  "type": { "type": "string" },
+                  "radius": { "type": "number" },
+                  "height": { "type": "number" },
+                  "half_height": { "type": "number" },
+                  "size": { "type": "array", "items": { "type": "number" } },
+                  "half_extents": { "type": "array", "items": { "type": "number" } }
                 },
                 "additionalProperties": false
               },
               "rig": {
                 "type": "object",
                 "properties": {
-                  "bones": {
-                    "type": "array"
-                  },
-                  "tracks": {
-                    "type": "array"
-                  }
+                  "preset": { "type": "string" },
+                  "clip": { "type": "string" },
+                  "speed": { "type": "number" },
+                  "bones": { "type": "array" },
+                  "tracks": { "type": "array" }
                 },
                 "additionalProperties": false
               }
@@ -709,81 +554,49 @@
           "data": {
             "type": "object",
             "properties": {
-              "id": {
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              },
-              "kind": {
-                "type": "string"
-              },
-              "color": {
-                "type": "string"
-              },
-              "position": {
-                "type": "array",
-                "items": {
-                  "type": "number"
-                }
-              },
-              "velocity": {
-                "type": "array",
-                "items": {
-                  "type": "number"
-                }
-              },
-              "size": {
-                "type": "array",
-                "items": {
-                  "type": "number"
-                }
-              },
-              "script": {
-                "type": "string"
-              },
-              "vfx": {
-                "type": "string"
-              },
-              "sfx": {
-                "type": "string"
-              },
-              "asset_id": {
-                "type": "string"
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "kind": { "type": "string" },
+              "shape": { "type": "string" },
+              "color": { "type": "string" },
+              "visible": { "type": "boolean" },
+              "position": { "type": "array", "items": { "type": "number" } },
+              "velocity": { "type": "array", "items": { "type": "number" } },
+              "size": { "type": "array", "items": { "type": "number" } },
+              "rotation": { "type": "number" },
+              "script": { "type": "string" },
+              "script_id": { "type": "string" },
+              "vfx": { "type": "string" },
+              "vfx_preset": { "type": "string" },
+              "sfx": { "type": "string" },
+              "asset_id": { "type": "string" },
+              "patrol": {
+                "type": "object",
+                "properties": {
+                  "axis": { "type": "string", "enum": ["x", "y", "z"] },
+                  "min": { "type": "number" },
+                  "max": { "type": "number" },
+                  "speed": { "type": "number" }
+                },
+                "additionalProperties": false
               },
               "physics": {
                 "type": "object",
                 "properties": {
-                  "body_type": {
-                    "type": "string"
-                  },
-                  "type": {
-                    "type": "string"
-                  },
-                  "mass": {
-                    "type": "number"
-                  },
-                  "restitution": {
-                    "type": "number"
-                  },
-                  "friction": {
-                    "type": "number"
-                  },
+                  "body_type": { "type": "string" },
+                  "type": { "type": "string" },
+                  "mass": { "type": "number" },
+                  "restitution": { "type": "number" },
+                  "friction": { "type": "number" },
+                  "gravity_scale": { "type": "number" },
+                  "sensor": { "type": "boolean" },
                   "collider": {
                     "type": "object",
                     "properties": {
-                      "shape": {
-                        "type": "string"
-                      },
-                      "type": {
-                        "type": "string"
-                      },
-                      "radius": {
-                        "type": "number"
-                      },
-                      "height": {
-                        "type": "number"
-                      }
+                      "shape": { "type": "string" },
+                      "type": { "type": "string" },
+                      "radius": { "type": "number" },
+                      "height": { "type": "number" }
                     },
                     "additionalProperties": false
                   }
@@ -793,45 +606,24 @@
               "collider": {
                 "type": "object",
                 "properties": {
-                  "shape": {
-                    "type": "string"
-                  },
-                  "type": {
-                    "type": "string"
-                  },
-                  "radius": {
-                    "type": "number"
-                  },
-                  "height": {
-                    "type": "number"
-                  },
-                  "half_height": {
-                    "type": "number"
-                  },
-                  "size": {
-                    "type": "array",
-                    "items": {
-                      "type": "number"
-                    }
-                  },
-                  "half_extents": {
-                    "type": "array",
-                    "items": {
-                      "type": "number"
-                    }
-                  }
+                  "shape": { "type": "string" },
+                  "type": { "type": "string" },
+                  "radius": { "type": "number" },
+                  "height": { "type": "number" },
+                  "half_height": { "type": "number" },
+                  "size": { "type": "array", "items": { "type": "number" } },
+                  "half_extents": { "type": "array", "items": { "type": "number" } }
                 },
                 "additionalProperties": false
               },
               "rig": {
                 "type": "object",
                 "properties": {
-                  "bones": {
-                    "type": "array"
-                  },
-                  "tracks": {
-                    "type": "array"
-                  }
+                  "preset": { "type": "string" },
+                  "clip": { "type": "string" },
+                  "speed": { "type": "number" },
+                  "bones": { "type": "array" },
+                  "tracks": { "type": "array" }
                 },
                 "additionalProperties": false
               }
@@ -1659,6 +1451,7 @@
           "installed": { "type": "boolean" },
           "reused": { "type": "boolean" },
           "shared": { "type": "boolean" },
+          "install_method": { "type": "string" },
           "version": { "type": "string" },
           "license": { "type": "string" },
           "repo": { "type": "string" },
@@ -1898,7 +1691,13 @@
           "cursor": {
             "type": "object",
             "additionalProperties": false,
-            "properties": {}
+            "properties": {
+              "x": { "type": "number" },
+              "y": { "type": "number" },
+              "z": { "type": "number" },
+              "scene_id": { "type": "string" },
+              "entity_id": { "type": "string" }
+            }
           },
           "log": {
             "type": "string"

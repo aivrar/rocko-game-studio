@@ -28,6 +28,7 @@ from .storage import (
     contained_path,
     directory,
     invalid,
+    is_forbidden_export_root,
     json_text,
     read_regular,
     shared_runtimes_dir,
@@ -128,7 +129,8 @@ SENSITIVE_ARCHIVE_NAMES = frozenset({".ssh", ".env", ".git"})
 STREAM_CHUNK_BYTES = 256 * 1024
 MAX_OUTPUT_CHARS = 4_000
 OUTPUT_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.(?:mp4|mov|webm|png)\Z")
-USER_AGENT = "RockoGameStudio/0.3.2"
+EXPORT_MARKER_NAME = ".rocko-bridge-export.json"
+USER_AGENT = "RockoGameStudio/0.3.3"
 
 
 def _utc_now():
@@ -425,13 +427,14 @@ def _safe_extract_raea_tar_gz(archive_path, stage_dir):
         raise StudioError(422, "unsafe_archive", f"Invalid tar.gz archive: {err}") from None
     with tf:
         members = tf.getmembers()
+        normalized_names = [re.sub(r"^(\./)+", "", m.name.replace("\\", "/")) for m in members]
         top_dirs = {
-            m.name.replace("\\", "/").lstrip("./").split("/", 1)[0]
-            for m in members
-            if m.name.replace("\\", "/").lstrip("./")
+            name.split("/", 1)[0]
+            for name in normalized_names
+            if name
         }
         strip_root = next(iter(top_dirs)) if len(top_dirs) == 1 and any(
-            "/" in m.name.replace("\\", "/").lstrip("./") for m in members
+            "/" in name for name in normalized_names
         ) else None
         for member in members:
             if member.isdev() or member.isfifo() or member.ischr() or member.isblk():
@@ -1055,6 +1058,15 @@ def _select_godot_assets(release):
         ),
         None,
     )
+    has_sha256 = bool(sha256_asset and sha256_asset.get("browser_download_url"))
+    has_sha512 = bool(sha512_asset and sha512_asset.get("browser_download_url"))
+    if not has_sha256 and not has_sha512:
+        raise StudioError(
+            502,
+            "checksum_missing",
+            "Latest Godot release is missing a required SHA-256 or SHA-512 checksum asset.",
+            asset_name=archive_name,
+        )
     return archive, sha256_asset, sha512_asset
 
 
@@ -1115,11 +1127,11 @@ def _select_raysynapse_assets(releases):
 
 
 def _install_raysynapse(data_dir, *, accept_license=None, force=False):
-    if accept_license is False:
+    if accept_license is not True:
         raise StudioError(
             400,
             "license_required",
-            "License acceptance was declined for RaySynapse (MIT).",
+            "Installing RaySynapse (MIT) requires explicit license acceptance (accept_license=True).",
             target="raysynapse",
             repo=RAYSYNAPSE_REPO,
             repo_url=RAYSYNAPSE_REPO_URL,
@@ -1294,6 +1306,10 @@ def _install_raea(data_dir, *, accept_license=None, force=False):
         binary_sha256 = _file_sha256(staged_bin)
         receipt = {
             "schema_version": 1,
+            "managed": True,
+            "backend": "raea",
+            "install_root": str(raea_dir),
+            "entrypoint_path": str(final_bin_path),
             "target": "raea",
             "name": "raea",
             "repo": RAEA_REPO,
@@ -1309,6 +1325,8 @@ def _install_raea(data_dir, *, accept_license=None, force=False):
             "binary_path": str(final_bin_path),
             "checksum_verified": True,
             "smoke_check": smoke,
+            "shared": True,
+            "shared_apps": ["rocko-game-studio", "rocko-motion-studio"],
             "installed_by": "rocko-game-studio",
             "installed_at": _utc_now(),
         }
@@ -1334,11 +1352,11 @@ def _install_raea(data_dir, *, accept_license=None, force=False):
 
 
 def _install_godot(data_dir, *, accept_license=None, force=False):
-    if accept_license is False:
+    if accept_license is not True:
         raise StudioError(
             400,
             "license_required",
-            "License acceptance was declined for Godot 4.",
+            "Installing Godot 4 (MIT) requires explicit license acceptance (accept_license=True).",
             target="godot",
             repo=GODOT_REPO,
             repo_url=GODOT_REPO_URL,
@@ -1376,8 +1394,6 @@ def _install_godot(data_dir, *, accept_license=None, force=False):
         archive_file = stage_root / "godot.zip"
         dl = download_to_file(archive_asset["browser_download_url"], archive_file)
 
-        checksum_verified = False
-        checksum_algorithm = "none"
         if sha256_asset and sha256_asset.get("browser_download_url"):
             checksum_text = fetch_text(sha256_asset["browser_download_url"])
             expected = _parse_checksum_for_asset(checksum_text, archive_name, hex_len=64)
@@ -1390,6 +1406,13 @@ def _install_godot(data_dir, *, accept_license=None, force=False):
             _verify_checksum(dl["sha512"], expected, algorithm="sha512", asset_name=archive_name)
             checksum_verified = True
             checksum_algorithm = "sha512"
+        else:
+            raise StudioError(
+                502,
+                "checksum_missing",
+                "Latest Godot release is missing a required SHA-256 or SHA-512 checksum asset.",
+                asset_name=archive_name,
+            )
 
         extract_dir = stage_root / "install"
         extract_dir.mkdir(parents=True, exist_ok=True)
@@ -1455,13 +1478,16 @@ def _safe_extract_npm_tgz(archive_path, dest_dir):
                     raise StudioError(413, "archive_file_limit", "npm archive exceeded file count limit.")
                 if member.issym() or member.islnk() or member.isdev() or member.ischr() or member.isblk() or member.isfifo():
                     raise StudioError(422, "unsafe_archive_entry", f"Unsafe link/device entry in npm archive: {member.name!r}")
-                raw_name = member.name.lstrip("./")
+                raw_name = re.sub(r"^(\./)+", "", member.name)
                 if not raw_name:
                     continue
                 if raw_name.startswith("/") or "\\" in raw_name or "\x00" in raw_name or ":" in raw_name:
                     raise StudioError(422, "unsafe_archive_entry", f"Unsafe path in npm archive: {member.name!r}")
                 parts = [p for p in raw_name.split("/") if p and p != "."]
-                if not parts or any(p == ".." or p.lower() in SENSITIVE_ARCHIVE_NAMES for p in parts):
+                if not parts or any(
+                    p == ".." or p.lower() in SENSITIVE_ARCHIVE_NAMES or p.lower().startswith(".env.")
+                    for p in parts
+                ):
                     raise StudioError(422, "unsafe_archive_entry", f"Restricted path in npm archive: {member.name!r}")
                 target = (dest_resolved / Path(*parts)).resolve()
                 if not target.is_relative_to(dest_resolved):
@@ -1471,18 +1497,20 @@ def _safe_extract_npm_tgz(archive_path, dest_dir):
                     continue
                 if not member.isreg():
                     continue
-                total_bytes += member.size
-                if total_bytes > MAX_EXTRACTED_BYTES:
+                if member.size > MAX_EXTRACTED_BYTES:
                     raise StudioError(413, "archive_size_limit", "npm archive exceeded extracted byte limit.")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 src_f = tf.extractfile(member)
                 if src_f is None:
                     continue
-                with open(target, "wb") as out_f:
+                with src_f, open(target, "wb") as out_f:
                     while True:
                         chunk = src_f.read(STREAM_CHUNK_BYTES)
                         if not chunk:
                             break
+                        total_bytes += len(chunk)
+                        if total_bytes > MAX_EXTRACTED_BYTES:
+                            raise StudioError(413, "archive_size_limit", "npm archive exceeded extracted byte limit.")
                         out_f.write(chunk)
     except StudioError:
         raise
@@ -1507,13 +1535,14 @@ def _install_js_pack_from_registry(runtime_dir, npm_package):
     integrity = str(dist.get("integrity") or "").strip()
     shasum = str(dist.get("shasum") or "").strip().lower()
 
-    stage_root = _ensure_safe_dir(runtime_dir / f"stage_npm_{os.getpid()}")
+    stage_root = Path(tempfile.mkdtemp(prefix="_staging_npm_", dir=str(runtime_dir)))
     try:
         tgz_path = stage_root / "pkg.tgz"
         dl = download_to_file(tarball_url, tgz_path, timeout=120)
-        if integrity.startswith("sha512-"):
+        sha512_token = next((tok for tok in integrity.split() if tok.startswith("sha512-")), None)
+        if sha512_token:
             try:
-                expected_hex = base64.b64decode(integrity[len("sha512-") :], validate=True).hex()
+                expected_hex = base64.b64decode(sha512_token[len("sha512-") :], validate=True).hex()
             except Exception:
                 raise StudioError(422, "checksum_invalid", f"Malformed SRI sha512 integrity for {npm_package}.") from None
             _verify_checksum(dl["sha512"], expected_hex, algorithm="sha512", asset_name=npm_package)
@@ -1554,11 +1583,11 @@ def _install_js_pack_from_registry(runtime_dir, npm_package):
 
 
 def _install_js_packs(data_dir, package_name, *, accept_license=None, which_fn=shutil.which):
-    if accept_license is False:
+    if accept_license is not True:
         raise StudioError(
             400,
             "license_required",
-            "License acceptance was declined for JS engine packs.",
+            "Installing JS engine packs requires explicit license acceptance (accept_license=True).",
             target="js_pack",
             package_name=package_name,
             license="MIT / Apache-2.0",
@@ -1567,7 +1596,7 @@ def _install_js_packs(data_dir, package_name, *, accept_license=None, which_fn=s
     npm_packages = [JS_PACK_SPECS[key]["npm_package"] for key in selected]
     npm_bin = which_fn("npm")
     # Never rely on Windows C: interop npm inside WSL when installing Linux runtimes
-    if npm_bin and npm_bin.replace("\\", "/").lower().startswith("/mnt/c/"):
+    if os.name != "nt" and npm_bin and npm_bin.replace("\\", "/").lower().startswith("/mnt/c/"):
         npm_bin = None
 
     runtime_dir = _ensure_safe_dir(app_runtime_dir(data_dir))
@@ -1582,6 +1611,7 @@ def _install_js_packs(data_dir, package_name, *, accept_license=None, which_fn=s
         cmd = [
             npm_bin,
             "install",
+            "--ignore-scripts",
             "--prefix",
             str(runtime_dir),
             "--cache",
@@ -2263,11 +2293,56 @@ registerRoot(() => (
 """
 
 
-def _resolve_export_dir(data_dir, project_id, target, output_dir=None):
-    safe_pid = identifier(project_id, "Project ID")
-    if output_dir is not None:
-        return _ensure_safe_dir(contained_path(output_dir))
+def _has_export_marker(export_dir, target):
+    marker_path = export_dir / EXPORT_MARKER_NAME
+    try:
+        info = os.lstat(marker_path)
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return False
+    try:
+        with directory(export_dir) as parent:
+            raw = read_regular(parent, EXPORT_MARKER_NAME, 16 * 1024)
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, StudioError):
+        return False
+    return isinstance(data, dict) and data.get("app") == "rocko-game-studio" and data.get("target") == target
+
+
+def _write_export_marker(export_dir, target, project_id):
+    return _write_json_atomic(
+        export_dir / EXPORT_MARKER_NAME,
+        {
+            "schema_version": 1,
+            "app": "rocko-game-studio",
+            "target": target,
+            "project_id": project_id,
+            "updated_at": _utc_now(),
+        },
+    )
+
+
+def _resolve_export_dir(data_dir, project, target, output_dir=None):
+    safe_pid = identifier(project["project_id"], "Project ID")
     base = validate_runtime_dir(data_dir)
+    if output_dir is not None:
+        resolved = validate_runtime_dir(contained_path(output_dir))
+        project_root = Path(project["root"]) if project.get("root") else None
+        if (
+            is_forbidden_export_root(resolved)
+            or base.is_relative_to(resolved)
+            or (project_root is not None and project_root.is_relative_to(resolved))
+        ):
+            raise invalid("Choose a dedicated export directory.")
+        if resolved.exists():
+            if any(resolved.iterdir()) and not _has_export_marker(resolved, target):
+                raise StudioError(
+                    409,
+                    "output_exists",
+                    f"Refusing to overwrite non-empty directory. Use an empty directory or an existing Rocko Game Studio {target} export directory.",
+                )
+        return _ensure_safe_dir(resolved)
     return _ensure_safe_dir(base / "exports" / safe_pid / target)
 
 
@@ -2320,7 +2395,7 @@ def run_bridge(
                 "RaySynapse SDK is not installed. Call bridge_install(target='raysynapse', accept_license=True) first.",
                 target="raysynapse",
             )
-        export_dir = _resolve_export_dir(data_dir, project["project_id"], "raysynapse", output_dir)
+        export_dir = _resolve_export_dir(data_dir, project, "raysynapse", output_dir)
         sdk_root = Path(rs_info["install_dir"])
         rs_files = generate_raysynapse_files(project)
         # Bind serve.py directly to the single shared _shared_runtimes/raysynapse/sdk install (zero duplicate SDK bytes!)
@@ -2328,10 +2403,22 @@ def run_bridge(
             'SDK_ENV = os.environ.get("RAYSYNAPSE_SDK_DIR") or None',
             f'SDK_ENV = os.environ.get("RAYSYNAPSE_SDK_DIR") or {json.dumps(str(sdk_root))}',
         )
-        # Clean up any legacy copied vendor/ directory from older exports so zero duplicate bytes remain
-        legacy_vendor = export_dir / "vendor"
-        if legacy_vendor.exists() and not legacy_vendor.is_symlink():
-            shutil.rmtree(legacy_vendor)
+        # Clean up only legacy copied vendor/raysynapse from older exports; never remove unrelated vendor/ contents.
+        legacy_vendor_root = export_dir / "vendor"
+        legacy_rs_vendor = legacy_vendor_root / "raysynapse"
+        if (
+            legacy_vendor_root.exists()
+            and not legacy_vendor_root.is_symlink()
+            and legacy_rs_vendor.exists()
+            and not legacy_rs_vendor.is_symlink()
+            and legacy_rs_vendor.is_dir()
+        ):
+            shutil.rmtree(legacy_rs_vendor)
+            try:
+                legacy_vendor_root.rmdir()
+            except OSError:
+                pass
+        _write_export_marker(export_dir, "raysynapse", project["project_id"])
         written_files = _write_text_files(export_dir, rs_files)
 
         # Verify serve.py compiles cleanly and check JS syntax if a non-C: node binary is available
@@ -2348,7 +2435,7 @@ def run_bridge(
         stderr_lines = [compile_res["stderr"]] if compile_res["stderr"] else []
         rc = compile_res["returncode"]
         node_bin = which_fn("node")
-        if node_bin and not node_bin.replace("\\", "/").lower().startswith("/mnt/c/"):
+        if node_bin and (os.name == "nt" or not node_bin.replace("\\", "/").lower().startswith("/mnt/c/")):
             js_check = _run_subprocess([node_bin, "--check", str(export_dir / "main.mjs")], cwd=export_dir, env=env, timeout=20)
             if js_check["returncode"] != 0:
                 rc = js_check["returncode"]
@@ -2397,7 +2484,8 @@ def run_bridge(
         out_name = output_file or "out.mp4"
         if not isinstance(out_name, str) or not OUTPUT_FILE_RE.fullmatch(out_name):
             raise invalid("output_file must be a safe filename ending in .mp4, .mov, .webm, or .png.")
-        export_dir = _resolve_export_dir(data_dir, project["project_id"], "raea", output_dir)
+        export_dir = _resolve_export_dir(data_dir, project, "raea", output_dir)
+        _write_export_marker(export_dir, "raea", project["project_id"])
         tsx_source = generate_raea_tsx(project, fps=fps, duration_frames=duration_frames)
         manifest_snapshot = json.dumps(
             {
@@ -2493,7 +2581,8 @@ def run_bridge(
             "Godot 4 is not installed. Call bridge_install(target='godot', accept_license=True) first.",
             target="godot",
         )
-    export_dir = _resolve_export_dir(data_dir, project["project_id"], "godot", output_dir)
+    export_dir = _resolve_export_dir(data_dir, project, "godot", output_dir)
+    _write_export_marker(export_dir, "godot", project["project_id"])
     godot_files = generate_godot_files(project)
     files = _write_text_files(export_dir, godot_files)
     proc = _run_subprocess(
