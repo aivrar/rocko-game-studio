@@ -9,16 +9,22 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
+
+_ORIG_SHUTIL_WHICH = shutil.which
 
 from .engine import identifier, xyz
 from .storage import (
@@ -128,9 +134,57 @@ MAX_METADATA_BYTES = 4 * 1024 * 1024
 SENSITIVE_ARCHIVE_NAMES = frozenset({".ssh", ".env", ".git"})
 STREAM_CHUNK_BYTES = 256 * 1024
 MAX_OUTPUT_CHARS = 4_000
+MAX_CAPTURE_BYTES = 64 * 1024
 OUTPUT_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.(?:mp4|mov|webm|png)\Z")
 EXPORT_MARKER_NAME = ".rocko-bridge-export.json"
-USER_AGENT = "RockoGameStudio/0.3.3"
+USER_AGENT = "RockoGameStudio/0.3.4"
+_TARGET_LOCK_TIMEOUT = 30.0
+_THREAD_LOCKS = {}
+_THREAD_LOCKS_GUARD = threading.Lock()
+_BASE_ENV_ALLOWLIST = frozenset(
+    {
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TZ",
+        "TERM",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "NO_COLOR",
+        "VK_ICD_FILENAMES",
+        "VK_DRIVER_FILES",
+        "WGPU_BACKEND",
+        "WGPU_POWER_PREF",
+        "MESA_GL_VERSION_OVERRIDE",
+        "LIBGL_ALWAYS_SOFTWARE",
+        "GALLIUM_DRIVER",
+    }
+)
+_WIN_ENV_ALLOWLIST = frozenset(
+    {
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS",
+        "OS",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "COMMONPROGRAMFILES",
+    }
+)
 
 
 def _utc_now():
@@ -492,16 +546,40 @@ def _safe_extract_raea_tar_gz(archive_path, stage_dir):
             if not link_dest.exists():
                 os.link(target_path, link_dest)
     stage_resolved = stage_dir.resolve()
+    created_symlinks = []
+    # Pass 1: create all deferred symlinks after ensuring parent dirs do not traverse symlinks.
     for link_dest, link_target in deferred_symlinks:
         link_dest.parent.mkdir(parents=True, exist_ok=True)
-        if not link_dest.exists() and not link_dest.is_symlink():
-            os.symlink(link_target, link_dest)
-            resolved = link_dest.resolve()
-            if resolved != stage_resolved and not resolved.is_relative_to(stage_resolved):
-                link_dest.unlink(missing_ok=True)
+        # Refuse if any intermediate component under stage_dir is already a symlink.
+        cur = stage_dir
+        for part in link_dest.parent.relative_to(stage_dir).parts:
+            cur = cur / part
+            if cur.is_symlink():
+                for created in created_symlinks:
+                    created.unlink(missing_ok=True)
                 raise StudioError(
-                    422, "unsafe_archive", f"Archive symlink chain escapes extract root: {link_dest.name}"
+                    422, "unsafe_archive", f"Archive symlink parent traverses symlink: {link_dest.name}"
                 )
+        if link_dest.is_symlink() or link_dest.exists():
+            continue
+        os.symlink(link_target, link_dest)
+        created_symlinks.append(link_dest)
+    # Pass 2: validate EVERY symlink after all symlinks exist to catch multi-hop chains, loops, and broken links.
+    for link_dest in created_symlinks:
+        try:
+            resolved = link_dest.resolve(strict=True)
+        except (OSError, RuntimeError):
+            for created in created_symlinks:
+                created.unlink(missing_ok=True)
+            raise StudioError(
+                422, "unsafe_archive", f"Archive contains broken or looping symlink: {link_dest.name}"
+            ) from None
+        if resolved != stage_resolved and not resolved.is_relative_to(stage_resolved):
+            for created in created_symlinks:
+                created.unlink(missing_ok=True)
+            raise StudioError(
+                422, "unsafe_archive", f"Archive symlink chain escapes extract root: {link_dest.name}"
+            )
     if found_raea is None:
         raise StudioError(502, "archive_missing_binary", "Raea archive did not contain a 'raea' executable.")
     final_bin = stage_dir / "bin" / "raea"
@@ -563,6 +641,31 @@ def _safe_extract_godot_zip(archive_path, stage_dir):
         return bin_path
 
 
+def _is_posix_host():
+    return os.name != "nt"
+
+
+def _is_wsl_c_interop_path(path_str):
+    if not _is_posix_host() or not isinstance(path_str, str):
+        return False
+    norm = path_str.replace("\\", "/").strip().lower()
+    return norm == "/mnt/c" or norm.startswith("/mnt/c/") or bool(re.match(r"^/+mnt/+c(?:/|$)", norm))
+
+
+def _which_non_wsl_c(name, which_fn=shutil.which):
+    if _is_posix_host() and which_fn is _ORIG_SHUTIL_WHICH:
+        raw_path = os.environ.get("PATH", "")
+        filtered = os.pathsep.join(
+            entry for entry in raw_path.split(os.pathsep) if entry and not _is_wsl_c_interop_path(entry)
+        )
+        found = which_fn(name, path=filtered)
+    else:
+        found = which_fn(name)
+    if found and _is_wsl_c_interop_path(found):
+        return None
+    return found
+
+
 def _runtime_env(runtime_dir, extra=None):
     tmp_dir = _ensure_safe_dir(runtime_dir / "tmp")
     cache_dir = _ensure_safe_dir(runtime_dir / ".npm-cache", allow_hidden_leaf=True)
@@ -570,7 +673,17 @@ def _runtime_env(runtime_dir, extra=None):
     xdg_cache = _ensure_safe_dir(xdg_root / "cache")
     xdg_config = _ensure_safe_dir(xdg_root / "config")
     xdg_data = _ensure_safe_dir(xdg_root / "data")
-    env = os.environ.copy()
+    allowlist = _BASE_ENV_ALLOWLIST if _is_posix_host() else (_BASE_ENV_ALLOWLIST | _WIN_ENV_ALLOWLIST)
+    env = {}
+    for key, val in os.environ.items():
+        upper = key.upper()
+        if upper not in allowlist:
+            continue
+        if upper == "PATH" and _is_posix_host():
+            val = os.pathsep.join(
+                entry for entry in val.split(os.pathsep) if entry and not _is_wsl_c_interop_path(entry)
+            )
+        env[key] = val
     env.update(
         {
             "TMPDIR": str(tmp_dir),
@@ -587,28 +700,131 @@ def _runtime_env(runtime_dir, extra=None):
     return env
 
 
-def _run_subprocess(cmd, *, cwd=None, env=None, timeout=60):
+def _drain_pipe_bounded(stream, out_chunks, max_bytes=MAX_CAPTURE_BYTES):
+    captured = 0
+    truncated = False
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(cwd) if cwd is not None else None,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
+        while True:
+            chunk = stream.read(4096)
+            if not chunk:
+                break
+            if isinstance(chunk, str):
+                chunk = chunk.encode("utf-8", errors="replace")
+            if captured < max_bytes:
+                keep = max_bytes - captured
+                if len(chunk) > keep:
+                    out_chunks.append(chunk[:keep])
+                    captured += keep
+                    truncated = True
+                else:
+                    out_chunks.append(chunk)
+                    captured += len(chunk)
+            else:
+                truncated = True
+    except OSError:
+        pass
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+    if truncated:
+        out_chunks.append(b"\n...[truncated]")
+
+
+def _kill_process_tree(proc):
+    if os.name != "nt":
+        pid = getattr(proc, "pid", None)
+        if pid is not None:
+            try:
+                os.killpg(pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+        try:
+            proc.wait(timeout=1.0)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        if pid is not None:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+    else:
+        pid = getattr(proc, "pid", None)
+        if pid is not None:
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/T", "/F"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _run_subprocess(cmd, *, cwd=None, env=None, timeout=60):
+    popen_kwargs = {
+        "cwd": str(cwd) if cwd is not None else None,
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "start_new_session": True,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    try:
+        proc = subprocess.Popen(cmd, **popen_kwargs)
     except FileNotFoundError as err:
         raise StudioError(412, "executable_not_found", f"Executable not found: {cmd[0]}") from err
-    except subprocess.TimeoutExpired:
-        raise StudioError(504, "execution_timeout", f"Command timed out after {timeout}s: {cmd[0]}") from None
     except OSError as err:
         raise StudioError(502, "execution_failed", f"Failed to execute {cmd[0]}: {err}") from None
+
+    out_chunks = []
+    err_chunks = []
+    t_out = threading.Thread(target=_drain_pipe_bounded, args=(proc.stdout, out_chunks), daemon=True)
+    t_err = threading.Thread(target=_drain_pipe_bounded, args=(proc.stderr, err_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+    try:
+        returncode = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(proc)
+        t_out.join(timeout=2.0)
+        t_err.join(timeout=2.0)
+        raise StudioError(504, "execution_timeout", f"Command timed out after {timeout}s: {cmd[0]}") from None
+    except BaseException:
+        _kill_process_tree(proc)
+        t_out.join(timeout=2.0)
+        t_err.join(timeout=2.0)
+        raise
+    else:
+        t_out.join(timeout=2.0)
+        t_err.join(timeout=2.0)
+        if t_out.is_alive() or t_err.is_alive():
+            _kill_process_tree(proc)
+            t_out.join(timeout=1.0)
+            t_err.join(timeout=1.0)
+
+    stdout_text = b"".join(out_chunks).decode("utf-8", errors="replace")
+    stderr_text = b"".join(err_chunks).decode("utf-8", errors="replace")
     return {
         "command": [str(part) for part in cmd],
-        "returncode": proc.returncode,
-        "stdout": _truncate(proc.stdout or ""),
-        "stderr": _truncate(proc.stderr or ""),
+        "returncode": returncode,
+        "stdout": _truncate(stdout_text),
+        "stderr": _truncate(stderr_text),
     }
 
 
@@ -750,7 +966,7 @@ def _resolve_raea_binary(data_dir, which_fn=shutil.which):
     installed_app = _read_installed_runtime(runtime_dir / "raea", "raea")
     if installed_app is not None:
         return {**installed_app, "location": "app_runtime", "shared": False, "command": "raea"}
-    on_path = which_fn("raea")
+    on_path = _which_non_wsl_c("raea", which_fn=which_fn)
     if on_path:
         return {
             "path": on_path,
@@ -773,7 +989,7 @@ def _resolve_godot_binary(data_dir, which_fn=shutil.which):
     if installed_shared is not None:
         return {**installed_shared, "location": "shared_runtime", "shared": True, "command": "godot4"}
     for name in GODOT_COMMANDS:
-        found = which_fn(name)
+        found = _which_non_wsl_c(name, which_fn=which_fn)
         if found:
             return {
                 "path": found,
@@ -853,7 +1069,7 @@ def probe_bridges_and_packs(data_dir, root=None, *, which_fn=shutil.which):
     godot_info = _resolve_godot_binary(data_dir, which_fn=which_fn)
     godot_mcp_cmd = None
     for name in GODOT_MCP_COMMANDS:
-        if which_fn(name):
+        if _which_non_wsl_c(name, which_fn=which_fn):
             godot_mcp_cmd = name
             break
     bridges["godot"] = {
@@ -877,7 +1093,7 @@ def probe_bridges_and_packs(data_dir, root=None, *, which_fn=shutil.which):
         cmd = None
         cmd_path = None
         for name in names:
-            found = which_fn(name)
+            found = _which_non_wsl_c(name, which_fn=which_fn)
             if found:
                 cmd = name
                 cmd_path = found
@@ -1670,15 +1886,102 @@ def _install_js_packs(data_dir, package_name, *, accept_license=None, which_fn=s
     }
 
 
+def _lock_path_for_target(data_dir, target):
+    if target in {"raea", "raysynapse"}:
+        lock_root = _ensure_safe_dir(shared_runtimes_dir(data_dir) / "_locks")
+    else:
+        lock_root = _ensure_safe_dir(app_runtime_dir(data_dir) / "_locks")
+    safe_name = re.sub(r"[^a-z0-9_-]+", "_", str(target).lower()).strip("_") or "bridge"
+    return lock_root / f"{safe_name}.lock"
+
+
+@contextmanager
+def _target_lock(data_dir, target):
+    """Per-target in-process + cross-process exclusive file lock for install/remove/run."""
+    lock_path = _lock_path_for_target(data_dir, target)
+    assert_no_symlinks(lock_path)
+    lock_key = str(lock_path.resolve())
+    with _THREAD_LOCKS_GUARD:
+        tlock = _THREAD_LOCKS.get(lock_key)
+        if tlock is None:
+            tlock = threading.Lock()
+            _THREAD_LOCKS[lock_key] = tlock
+
+    deadline = time.monotonic() + _TARGET_LOCK_TIMEOUT
+    if not tlock.acquire(timeout=_TARGET_LOCK_TIMEOUT):
+        raise StudioError(
+            409,
+            "bridge_busy",
+            f"Another operation is currently running for bridge target '{target}'.",
+            target=target,
+        )
+    fh = None
+    os_locked = False
+    try:
+        if os.name != "nt" and hasattr(os, "O_NOFOLLOW"):
+            fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            fh = os.fdopen(fd, "r+b")
+        else:
+            fh = open(lock_path, "a+b")
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() == 0:
+                fh.write(b"0")
+                fh.flush()
+        while True:
+            try:
+                if os.name != "nt":
+                    import fcntl
+
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                else:
+                    import msvcrt
+
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                os_locked = True
+                break
+            except (BlockingIOError, OSError):
+                if time.monotonic() >= deadline:
+                    raise StudioError(
+                        409,
+                        "bridge_busy",
+                        f"Another operation is currently running for bridge target '{target}'.",
+                        target=target,
+                    ) from None
+                time.sleep(0.05)
+        yield lock_path
+    finally:
+        if fh is not None:
+            if os_locked:
+                try:
+                    if os.name != "nt":
+                        import fcntl
+
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    else:
+                        import msvcrt
+
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            try:
+                fh.close()
+            except OSError:
+                pass
+        tlock.release()
+
+
 def install_bridge(data_dir, target, *, package_name=None, accept_license=None, force=False, which_fn=shutil.which):
     norm_target, norm_pkg = _normalize_target(target, package_name)
-    if norm_target == "raea":
-        return _install_raea(data_dir, accept_license=accept_license, force=bool(force))
-    if norm_target == "godot":
-        return _install_godot(data_dir, accept_license=accept_license, force=bool(force))
-    if norm_target == "raysynapse":
-        return _install_raysynapse(data_dir, accept_license=accept_license, force=bool(force))
-    return _install_js_packs(data_dir, norm_pkg, accept_license=accept_license, which_fn=which_fn)
+    with _target_lock(data_dir, norm_target):
+        if norm_target == "raea":
+            return _install_raea(data_dir, accept_license=accept_license, force=bool(force))
+        if norm_target == "godot":
+            return _install_godot(data_dir, accept_license=accept_license, force=bool(force))
+        if norm_target == "raysynapse":
+            return _install_raysynapse(data_dir, accept_license=accept_license, force=bool(force))
+        return _install_js_packs(data_dir, norm_pkg, accept_license=accept_license, which_fn=which_fn)
 
 
 def _safe_rmtree(path):
@@ -1698,82 +2001,83 @@ def _safe_rmtree(path):
 
 def remove_bridge(data_dir, target, *, package_name=None, which_fn=shutil.which):
     norm_target, norm_pkg = _normalize_target(target, package_name)
-    if norm_target == "raea":
-        shared_dir = shared_runtimes_dir(data_dir)
-        raea_dir = shared_dir / "raea"
-        removed = _safe_rmtree(raea_dir)
-        return {
-            "target": "raea",
-            "removed": removed,
-            "already_absent": not removed,
-            "shared": True,
-            "path": str(raea_dir),
-        }
-    if norm_target == "godot":
-        runtime_dir = app_runtime_dir(data_dir)
-        godot_dir = runtime_dir / "godot"
-        removed = _safe_rmtree(godot_dir)
-        return {
-            "target": "godot",
-            "removed": removed,
-            "already_absent": not removed,
-            "shared": False,
-            "path": str(godot_dir),
-        }
-    if norm_target == "raysynapse":
-        shared_dir = shared_runtimes_dir(data_dir)
-        sdk_dir = shared_dir / "raysynapse" / "sdk"
-        removed = _safe_rmtree(sdk_dir)
-        return {
-            "target": "raysynapse",
-            "removed": removed,
-            "already_absent": not removed,
-            "shared": True,
-            "path": str(sdk_dir),
-        }
+    with _target_lock(data_dir, norm_target):
+        if norm_target == "raea":
+            shared_dir = shared_runtimes_dir(data_dir)
+            raea_dir = shared_dir / "raea"
+            removed = _safe_rmtree(raea_dir)
+            return {
+                "target": "raea",
+                "removed": removed,
+                "already_absent": not removed,
+                "shared": True,
+                "path": str(raea_dir),
+            }
+        if norm_target == "godot":
+            runtime_dir = app_runtime_dir(data_dir)
+            godot_dir = runtime_dir / "godot"
+            removed = _safe_rmtree(godot_dir)
+            return {
+                "target": "godot",
+                "removed": removed,
+                "already_absent": not removed,
+                "shared": False,
+                "path": str(godot_dir),
+            }
+        if norm_target == "raysynapse":
+            shared_dir = shared_runtimes_dir(data_dir)
+            sdk_dir = shared_dir / "raysynapse" / "sdk"
+            removed = _safe_rmtree(sdk_dir)
+            return {
+                "target": "raysynapse",
+                "removed": removed,
+                "already_absent": not removed,
+                "shared": True,
+                "path": str(sdk_dir),
+            }
 
-    # JS packs removal
-    runtime_dir = app_runtime_dir(data_dir)
-    node_modules = runtime_dir / "node_modules"
-    selected = list(JS_PACK_SPECS) if norm_pkg == "all" else [norm_pkg]
-    removed_any = False
-    if norm_pkg == "all":
-        if _safe_rmtree(node_modules):
-            removed_any = True
-        for meta in ("package.json", "package-lock.json", "js_packs.json"):
-            if _safe_rmtree(runtime_dir / meta):
+        # JS packs removal
+        runtime_dir = app_runtime_dir(data_dir)
+        node_modules = runtime_dir / "node_modules"
+        selected = list(JS_PACK_SPECS) if norm_pkg == "all" else [norm_pkg]
+        removed_any = False
+        if norm_pkg == "all":
+            if _safe_rmtree(node_modules):
                 removed_any = True
-    else:
-        for key in selected:
-            for candidate in JS_PACK_SPECS[key]["candidates"]:
-                pkg_dir = node_modules / candidate
-                if _safe_rmtree(pkg_dir):
+            for meta in ("package.json", "package-lock.json", "js_packs.json"):
+                if _safe_rmtree(runtime_dir / meta):
                     removed_any = True
-                if "/" in candidate:
-                    scope_dir = node_modules / candidate.split("/", 1)[0]
-                    if scope_dir.is_dir() and not any(scope_dir.iterdir()):
-                        scope_dir.rmdir()
-    status = probe_bridges_and_packs(data_dir, which_fn=which_fn)
-    if (runtime_dir / "js_packs.json").exists():
-        _write_json_atomic(
-            runtime_dir / "js_packs.json",
-            {
-                "schema_version": 1,
-                "target": "js_pack",
-                "runtime_dir": str(runtime_dir),
-                "updated_at": _utc_now(),
-                "packs": {k: status["packs"][k] for k in JS_PACK_SPECS if status["packs"][k]["ready"]},
-            },
-        )
-    return {
-        "target": "js_pack",
-        "package_name": norm_pkg,
-        "removed": removed_any,
-        "already_absent": not removed_any,
-        "shared": False,
-        "path": str(node_modules),
-        "packs": {key: status["packs"][key] for key in selected},
-    }
+        else:
+            for key in selected:
+                for candidate in JS_PACK_SPECS[key]["candidates"]:
+                    pkg_dir = node_modules / candidate
+                    if _safe_rmtree(pkg_dir):
+                        removed_any = True
+                    if "/" in candidate:
+                        scope_dir = node_modules / candidate.split("/", 1)[0]
+                        if scope_dir.is_dir() and not any(scope_dir.iterdir()):
+                            scope_dir.rmdir()
+        status = probe_bridges_and_packs(data_dir, which_fn=which_fn)
+        if (runtime_dir / "js_packs.json").exists():
+            _write_json_atomic(
+                runtime_dir / "js_packs.json",
+                {
+                    "schema_version": 1,
+                    "target": "js_pack",
+                    "runtime_dir": str(runtime_dir),
+                    "updated_at": _utc_now(),
+                    "packs": {k: status["packs"][k] for k in JS_PACK_SPECS if status["packs"][k]["ready"]},
+                },
+            )
+        return {
+            "target": "js_pack",
+            "package_name": norm_pkg,
+            "removed": removed_any,
+            "already_absent": not removed_any,
+            "shared": False,
+            "path": str(node_modules),
+            "packs": {key: status["packs"][key] for key in selected},
+        }
 
 
 def generate_godot_files(project):
@@ -2380,6 +2684,34 @@ def run_bridge(
     """Write real workspace files for target engine and execute it live."""
     if target not in {"raea", "godot", "raysynapse"}:
         raise invalid("bridge_run target must be raea, godot, or raysynapse.")
+    with _target_lock(data_dir, target):
+        return _run_bridge_unlocked(
+            data_dir,
+            project,
+            target,
+            action=action,
+            output_dir=output_dir,
+            output_file=output_file,
+            fps=fps,
+            duration_frames=duration_frames,
+            run_check=run_check,
+            which_fn=which_fn,
+        )
+
+
+def _run_bridge_unlocked(
+    data_dir,
+    project,
+    target,
+    *,
+    action=None,
+    output_dir=None,
+    output_file=None,
+    fps=30,
+    duration_frames=90,
+    run_check=False,
+    which_fn=shutil.which,
+):
     runtime_dir = _ensure_safe_dir(app_runtime_dir(data_dir))
     env = _runtime_env(runtime_dir)
 

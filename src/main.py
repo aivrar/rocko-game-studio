@@ -35,7 +35,7 @@ engine = sys.modules[f"{_PACKAGE}.engine"]
 bridges = sys.modules[f"{_PACKAGE}.bridges"]
 exports = sys.modules[f"{_PACKAGE}.exports"]
 DB_PATH = storage.DB_PATH
-VERSION = "0.3.3"
+VERSION = "0.3.4"
 RESPONSE_BYTES = 36_000
 MANIFEST = json.loads((_SRC.parent / "rocko-app.json").read_text(encoding="utf-8"))
 SCHEMAS = {tool["name"]: tool["input_schema"] for tool in MANIFEST["tools"]}
@@ -124,6 +124,8 @@ def _project_create(arguments, context):
     value = arguments.get("root", arguments.get("project_root", arguments.get("root_path")))
     root = storage.contained_path(value) if value is not None else None
     if root is not None:
+        if storage.is_forbidden_export_root(root):
+            raise storage.invalid("The project root must be a dedicated directory inside an allowed root.")
         try:
             with storage.directory(root):
                 pass
@@ -272,7 +274,7 @@ def _handle(tool, arguments, context, session_action):
             "version": VERSION, "db_health": health, "storage_path": str(db), "db_path": str(db),
             "shared_runtimes_dir": probe["shared_runtimes_dir"],
             "app_runtime_dir": probe["app_runtime_dir"],
-            "templates": engine.TEMPLATES, "allowed_roots": [str(root) for root in storage.ROOTS],
+            "templates": engine.TEMPLATES, "allowed_roots": [str(root) for root in storage.effective_roots()],
             "bridges": probe["bridges"], "packs": probe["packs"],
         }
     if tool == "fx_synth":
@@ -288,8 +290,13 @@ def _handle(tool, arguments, context, session_action):
             with storage.database(_db_path(context)) as conn:
                 project = storage.load_project(conn, engine.identifier(arguments["project_id"], "Project ID"))
                 root = project["root"]
+        resolved_root = None
+        if root:
+            resolved_root = storage.contained_path(root)
+            if storage.is_forbidden_export_root(resolved_root):
+                raise storage.invalid("The project root must be a dedicated directory inside an allowed root.")
         return exports.bridge_status(
-            storage.contained_path(root) if root else storage.APP_ROOT,
+            resolved_root if resolved_root is not None else storage.APP_ROOT,
             data_dir=_data_dir(context),
         )
     if tool == "bridge_install":

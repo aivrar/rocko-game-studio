@@ -11,6 +11,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parents[1]
+APP_ID = "rocko-game-studio"
 DB_PATH = APP_ROOT / "data" / "game_studio.sqlite3"
 PROJECT_BYTES = 27_000
 ASSET_BYTES = 4 * 1024 * 1024
@@ -19,6 +20,17 @@ PRIVATE_NAMES = {
     "auth", "credentials", "keyring", "private", "private-keys", "secrets", "ssh", "tokens",
 }
 PRIVATE_SUFFIXES = {".pem", ".key", ".pfx", ".p12", ".kdbx"}
+FORBIDDEN_NAMES = frozenset({
+    "agentrocko",
+    "agentrocko_apps",
+    "cli-sign-in.json",
+    "components",
+    "apps",
+    "state",
+    "guardian-state",
+})
+ALWAYS_FORBIDDEN_NAMES = frozenset({"cli-sign-in.json", "components", "guardian-state"})
+_ALLOWED_APP_SUBDIRS = frozenset({"data", "workspaces", "exports"})
 _POSIX_DIR_FD = os.name != "nt" and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
 _DRIVE_ROOT_RE = re.compile(r"^[d-zD-Z]:[/\\]?$")
 
@@ -52,40 +64,121 @@ def is_c_drive_path(value):
     return bool(re.match(r"^/+mnt/+[cC](?:/|$)", slashed))
 
 
+def _is_bare_drive_or_state_root(path):
+    if os.name == "nt":
+        if not path.anchor or path == Path(path.anchor):
+            return True
+    else:
+        parts = path.parts
+        if len(parts) <= 1:
+            return True
+        if len(parts) == 3 and parts[1] == "mnt" and bool(re.fullmatch(r"[a-zA-Z]", parts[2])):
+            return True
+        if path == Path("/var/lib/agent-rocko"):
+            return True
+    raw_state = (os.environ.get("AR_STATE_ROOT") or "").strip()
+    if raw_state and not is_c_drive_path(raw_state):
+        try:
+            state_path = Path(_normalize_portable_path_str(raw_state))
+            if path == state_path:
+                return True
+        except StudioError:
+            pass
+    return False
+
+
+def _is_safe_root_candidate(path):
+    if not path.is_absolute() or is_c_drive_path(str(path)) or _is_bare_drive_or_state_root(path):
+        return False
+    segs = [
+        p for p in path.parts
+        if p not in ("/", "\\", "") and not _DRIVE_ROOT_RE.fullmatch(p)
+    ]
+    if not segs:
+        return False
+    lowered = [s.casefold() for s in segs]
+    for raw_seg, low_seg in zip(segs, lowered):
+        stem = Path(low_seg).stem
+        suffix = Path(low_seg).suffix
+        if raw_seg == ".." or raw_seg.startswith(".") or stem in PRIVATE_NAMES or suffix in PRIVATE_SUFFIXES:
+            return False
+        if low_seg in ALWAYS_FORBIDDEN_NAMES or stem in ALWAYS_FORBIDDEN_NAMES:
+            return False
+    if lowered[-1] in FORBIDDEN_NAMES or Path(lowered[-1]).stem in FORBIDDEN_NAMES:
+        return False
+    for idx, low_seg in enumerate(lowered):
+        if low_seg in ("apps", "agentrocko_apps"):
+            # Only permit this app's own explicit data/workspaces/exports directories.
+            if (
+                idx + 2 >= len(lowered)
+                or lowered[idx + 1] != APP_ID
+                or lowered[idx + 2] not in _ALLOWED_APP_SUBDIRS
+            ):
+                return False
+        elif low_seg in ("agentrocko", "state"):
+            tail = lowered[idx + 1 :]
+            ok_tail = (
+                (len(tail) >= 1 and tail[0] in ("workspaces", "exports"))
+                or (len(tail) >= 3 and tail[0] == "apps" and tail[1] == APP_ID and tail[2] in _ALLOWED_APP_SUBDIRS)
+            )
+            if not ok_tail:
+                return False
+    return True
+
+
+def _try_normalize_root(raw):
+    if not isinstance(raw, str) or not raw.strip() or is_c_drive_path(raw):
+        return None
+    try:
+        normalized = _normalize_portable_path_str(raw.strip())
+    except StudioError:
+        return None
+    candidate = Path(normalized)
+    return candidate if candidate.is_absolute() else None
+
+
 def _derive_portable_roots():
     roots = []
-    if os.name == "nt":
-        if APP_ROOT.drive and not is_c_drive_path(str(APP_ROOT)):
-            roots.append(Path(APP_ROOT.anchor))
-        for env_name in ("ROCKO_PORTABLE_ROOT", "AR_STATE_ROOT", "ROCKO_DATA_ROOT", "ROCKO_APP_DATA_DIR"):
-            raw = os.environ.get(env_name)
-            if raw and not is_c_drive_path(raw):
-                candidate = Path(raw)
-                if candidate.is_absolute() and candidate.anchor:
-                    roots.append(Path(candidate.anchor))
-        roots.append(APP_ROOT)
-    else:
-        state_root = os.environ.get("AR_STATE_ROOT")
-        if state_root and not is_c_drive_path(state_root) and state_root.startswith("/") and not state_root.startswith("//"):
-            roots.append(Path(state_root))
-        roots.append(Path("/var/lib/agent-rocko"))
-        app_parts = APP_ROOT.parts
-        if len(app_parts) >= 3 and app_parts[1] == "mnt" and re.fullmatch(r"[d-zD-Z]", app_parts[2]):
-            roots.append(Path(f"/mnt/{app_parts[2].lower()}"))
-        for env_name in ("ROCKO_PORTABLE_ROOT", "ROCKO_DATA_ROOT", "ROCKO_APP_DATA_DIR"):
-            raw = os.environ.get(env_name)
-            if raw and not is_c_drive_path(raw):
-                slashed = raw.replace("\\", "/")
-                mnt_match = re.match(r"^/+mnt/+([d-zD-Z])(?:/|$)", slashed)
-                if mnt_match:
-                    roots.append(Path(f"/mnt/{mnt_match.group(1).lower()}"))
-                elif slashed.startswith("/") and not slashed.startswith("//"):
-                    roots.append(Path(slashed))
-        roots.append(APP_ROOT)
+
+    def _add(candidate):
+        if candidate is not None and _is_safe_root_candidate(candidate):
+            roots.append(candidate)
+
+    # Explicit app-owned data, workspace, and export directories (never bare APP_ROOT or bare drives).
+    if not is_c_drive_path(str(APP_ROOT)):
+        for sub in ("data", "workspaces", "exports"):
+            _add(APP_ROOT / sub)
+
+    # Explicit state-root subdirectories (never bare /var/lib/agent-rocko or bare AR_STATE_ROOT).
+    state_bases = []
+    raw_state = os.environ.get("AR_STATE_ROOT")
+    state_env_path = _try_normalize_root(raw_state)
+    if state_env_path is not None:
+        state_bases.append(state_env_path)
+    if os.name != "nt":
+        state_bases.append(Path("/var/lib/agent-rocko"))
+    for base in state_bases:
+        _add(base / "apps" / APP_ID / "data")
+        _add(base / "workspaces")
+        _add(base / "exports")
+
+    # Explicit app-data / workspace / export directory overrides.
+    for env_name in ("ROCKO_APP_DATA_DIR", "ROCKO_WORKSPACE_DIR", "ROCKO_EXPORT_DIR"):
+        cand = _try_normalize_root(os.environ.get(env_name))
+        _add(cand)
+
+    # Portable / data root overrides map only to explicit subdirs (never stripped to bare drive anchors).
+    for env_name in ("ROCKO_DATA_ROOT", "ROCKO_PORTABLE_ROOT"):
+        base = _try_normalize_root(os.environ.get(env_name))
+        if base is None:
+            continue
+        if env_name == "ROCKO_DATA_ROOT":
+            _add(base)
+        _add(base / "apps" / APP_ID / "data")
+        _add(base / "workspaces")
+        _add(base / "exports")
+
     return tuple(dict.fromkeys(roots))
-
-
-ROOTS = _derive_portable_roots()
 
 
 def _normalize_portable_path_str(value):
@@ -118,24 +211,20 @@ def _normalize_portable_path_str(value):
     return value
 
 
-def _is_non_c_portable_path(path):
-    if os.name == "nt":
-        return bool(path.drive) and bool(re.fullmatch(r"[d-zD-Z]:", path.drive))
-    parts = path.parts
-    return len(parts) >= 3 and parts[1] == "mnt" and bool(re.fullmatch(r"[d-zD-Z]", parts[2]))
+_INITIAL_ROOTS = _derive_portable_roots()
+ROOTS = _INITIAL_ROOTS
+
+
+def effective_roots():
+    if ROOTS != _INITIAL_ROOTS:
+        return ROOTS
+    return _derive_portable_roots()
 
 
 def is_forbidden_export_root(path):
-    if path in ROOTS:
+    if path in effective_roots():
         return True
-    if os.name == "nt":
-        return path == Path(path.anchor) if path.anchor else True
-    parts = path.parts
-    if len(parts) <= 1:
-        return True
-    if len(parts) == 3 and parts[1] == "mnt" and bool(re.fullmatch(r"[a-zA-Z]", parts[2])):
-        return True
-    return False
+    return _is_bare_drive_or_state_root(path)
 
 
 def contained_path(value, base=None, *, roots=None):
@@ -148,12 +237,15 @@ def contained_path(value, base=None, *, roots=None):
     for part in path.parts:
         if part in ("/", "\\", "") or _DRIVE_ROOT_RE.fullmatch(part):
             continue
-        lowered = Path(part.casefold())
+        low = part.casefold()
+        lowered = Path(low)
         if (
             part == ".."
             or part.startswith(".")
             or lowered.stem in PRIVATE_NAMES
             or lowered.suffix in PRIVATE_SUFFIXES
+            or low in ALWAYS_FORBIDDEN_NAMES
+            or lowered.stem in ALWAYS_FORBIDDEN_NAMES
         ):
             raise invalid("Path contains a restricted component.")
     if not path.is_absolute():
@@ -162,12 +254,25 @@ def contained_path(value, base=None, *, roots=None):
         path = base / path
         if not path.is_relative_to(base):
             raise invalid("Path is outside the project root.")
-    if roots is not None:
-        if not any(path.is_relative_to(root) for root in roots):
-            raise invalid("Path is outside the permitted portable roots.")
-    else:
-        if not any(path.is_relative_to(root) for root in ROOTS) and not _is_non_c_portable_path(path):
-            raise invalid("Path must be under a permitted portable root (off C:).")
+    if _is_bare_drive_or_state_root(path):
+        raise invalid("Bare drive or system roots are not permitted.")
+    active_roots = roots if roots is not None else effective_roots()
+    matched_root = None
+    for root in active_roots:
+        norm_root = Path(_normalize_portable_path_str(str(root)))
+        if _is_bare_drive_or_state_root(norm_root):
+            continue
+        if path.is_relative_to(norm_root):
+            matched_root = norm_root
+            break
+    if matched_root is None:
+        raise invalid("Path is outside the permitted portable roots.")
+    for part in path.relative_to(matched_root).parts:
+        low = part.casefold()
+        if low in FORBIDDEN_NAMES or Path(low).stem in FORBIDDEN_NAMES:
+            raise invalid("Path contains a restricted component.")
+    if not _is_safe_root_candidate(matched_root):
+        raise invalid("Path is outside the permitted portable roots.")
     return path
 
 
@@ -198,18 +303,26 @@ def validate_runtime_dir(raw_value, *, allow_hidden_leaf=False):
         raise invalid("Path traversal ('..') is prohibited in runtime paths.")
     normalized = _normalize_portable_path_str(value)
     path = Path(normalized)
-    if not path.is_absolute():
-        raise invalid("Runtime path must be absolute.")
+    if not path.is_absolute() or _is_bare_drive_or_state_root(path):
+        raise invalid("Runtime path must be a dedicated absolute path.")
     parts = path.parts
     for idx, part in enumerate(parts):
         if part in ("/", "\\", "") or _DRIVE_ROOT_RE.fullmatch(part):
             continue
         is_leaf = idx == len(parts) - 1
-        lowered = Path(part.casefold())
+        low = part.casefold()
+        lowered = Path(low)
         if part == ".." or (part.startswith(".") and not (allow_hidden_leaf and is_leaf)):
             raise invalid("Runtime path contains a restricted component.")
-        if lowered.stem in PRIVATE_NAMES or lowered.suffix in PRIVATE_SUFFIXES:
+        if (
+            lowered.stem in PRIVATE_NAMES
+            or lowered.suffix in PRIVATE_SUFFIXES
+            or low in ALWAYS_FORBIDDEN_NAMES
+            or lowered.stem in ALWAYS_FORBIDDEN_NAMES
+        ):
             raise invalid("Runtime path contains a restricted component.")
+    if path.name.casefold() in FORBIDDEN_NAMES:
+        raise invalid("Runtime path contains a restricted component.")
     assert_no_symlinks(path)
     try:
         info = os.lstat(path)
@@ -321,7 +434,7 @@ def database_path(context):
         path = Path(configured)
         if not path.is_absolute():
             path = APP_ROOT / path
-        return contained_path(str(path), roots=(*ROOTS, APP_ROOT)) / DB_PATH.name
+        return contained_path(str(path), roots=(*effective_roots(), APP_ROOT / "data")) / DB_PATH.name
     return DB_PATH
 
 

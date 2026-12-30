@@ -93,7 +93,9 @@ def _test_temp_parent() -> Path:
             return candidate
     except APP.storage.StudioError:
         pass
-    return ROOT
+    fallback = ROOT / "data"
+    fallback.mkdir(parents=True, exist_ok=True)
+    return fallback
 
 
 class GameStudioTests(unittest.TestCase):
@@ -123,7 +125,7 @@ class GameStudioTests(unittest.TestCase):
     def test_manifest_is_strict_and_complete(self):
         manifest = APP.MANIFEST
         self.assertEqual(manifest["app_id"], "rocko-game-studio")
-        self.assertEqual(manifest["version"], "0.3.3")
+        self.assertEqual(manifest["version"], "0.3.4")
         self.assertLess((ROOT / "rocko-app.json").stat().st_size, 65_536)
         tools = {entry["name"]: entry for entry in manifest["tools"]}
         self.assertEqual(len(tools), 17)
@@ -236,7 +238,7 @@ class GameStudioTests(unittest.TestCase):
         self.assertTrue(unlocked["ok"])
         status = self.call("runtime_status")
         self.assertTrue(status["ok"])
-        self.assertEqual(status["version"], "0.3.3")
+        self.assertEqual(status["version"], "0.3.4")
         self.assertEqual(status["shared_runtimes_dir"], str(self.shared_dir))
         self.assertIn("packs", status)
 
@@ -749,29 +751,40 @@ exit 1
     def test_js_packs_install_detect_and_remove(self):
         recorded_calls = []
 
-        def fake_subprocess_run(cmd, cwd=None, env=None, capture_output=True, text=True, timeout=60, check=False):
-            recorded_calls.append((cmd, env))
-            self.assertEqual(cmd[1], "install")
-            self.assertIn("--ignore-scripts", cmd)
-            self.assertIn("--prefix", cmd)
-            self.assertIn("--cache", cmd)
-            self.assertIn("--no-audit", cmd)
-            self.assertIn("--no-fund", cmd)
-            prefix = Path(cmd[cmd.index("--prefix") + 1])
-            cache = cmd[cmd.index("--cache") + 1]
-            self.assertFalse(cache.lower().startswith(("/mnt/c", "c:")))
-            self.assertFalse(env["TMPDIR"].lower().startswith(("/mnt/c", "c:")))
-            pkgs = cmd[cmd.index("--no-fund") + 1:]
-            for pkg in pkgs:
-                pkg_dir = prefix / "node_modules" / pkg
-                pkg_dir.mkdir(parents=True, exist_ok=True)
-                (pkg_dir / "package.json").write_text(
-                    json.dumps({"name": pkg, "version": "1.2.3"}), encoding="utf-8"
-                )
-            return subprocess.CompletedProcess(cmd, 0, stdout=f"added {len(pkgs)} packages\n", stderr="")
+        class _FakePopen:
+            def __init__(self, cmd, cwd=None, env=None, stdin=None, stdout=None, stderr=None, start_new_session=False, **kw):
+                recorded_calls.append((cmd, env))
+                assert cmd[1] == "install"
+                assert "--ignore-scripts" in cmd
+                assert "--prefix" in cmd
+                assert "--cache" in cmd
+                assert "--no-audit" in cmd
+                assert "--no-fund" in cmd
+                assert start_new_session is True
+                prefix = Path(cmd[cmd.index("--prefix") + 1])
+                cache = cmd[cmd.index("--cache") + 1]
+                assert not cache.lower().startswith(("/mnt/c", "c:"))
+                assert not env["TMPDIR"].lower().startswith(("/mnt/c", "c:"))
+                pkgs = cmd[cmd.index("--no-fund") + 1:]
+                for pkg in pkgs:
+                    pkg_dir = prefix / "node_modules" / pkg
+                    pkg_dir.mkdir(parents=True, exist_ok=True)
+                    (pkg_dir / "package.json").write_text(
+                        json.dumps({"name": pkg, "version": "1.2.3"}), encoding="utf-8"
+                    )
+                self.pid = 99999
+                self.returncode = 0
+                self.stdout = io.BytesIO(f"added {len(pkgs)} packages\n".encode("utf-8"))
+                self.stderr = io.BytesIO(b"")
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+            def kill(self):
+                pass
 
         with patch.object(APP.exports.shutil, "which", side_effect=lambda name: "/usr/bin/npm" if name == "npm" else None), \
-             patch.object(APP.bridges.subprocess, "run", side_effect=fake_subprocess_run):
+             patch.object(APP.bridges.subprocess, "Popen", side_effect=_FakePopen):
             res_one = self.call("bridge_install", {
                 "target": "js_pack", "package_name": "rapier", "accept_license": True,
             })
@@ -1226,11 +1239,12 @@ exit 1
         self.assertEqual([item for item in seen if issubclass(item.category, ResourceWarning)], [])
 
     def test_portable_drive_paths_and_sqlite_wal_busy_timeout(self):
-        # Relocated non-C: drives are accepted; C: and system paths are rejected
-        for ok_path in ("D:/games/demo", "/mnt/f/games/demo"):
-            resolved = APP.storage.contained_path(ok_path)
-            self.assertTrue(resolved.is_absolute())
-        for bad_path in ("C:/bad", "/mnt/c/bad", "/etc/passwd"):
+        # Explicitly configured relocated non-C: workspace roots are accepted; unconfigured bare drives, C:, and system paths are rejected
+        for root_env, ok_path in (("D:/games", "D:/games/demo"), ("/mnt/f/games", "/mnt/f/games/demo")):
+            with patch.dict(os.environ, {"ROCKO_WORKSPACE_DIR": root_env}):
+                resolved = APP.storage.contained_path(ok_path)
+                self.assertTrue(resolved.is_absolute())
+        for bad_path in ("D:/games/demo", "/mnt/f/games/demo", "C:/bad", "/mnt/c/bad", "/etc/passwd"):
             with self.assertRaises(APP.storage.StudioError):
                 APP.storage.contained_path(bad_path)
 
