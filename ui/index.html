@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self'; connect-src 'none';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self'; connect-src 'none';">
   <title>Rocko Game Studio</title>
   <link rel="stylesheet" href="./styles.css">
 </head>
@@ -43,6 +43,7 @@
 
       <div class="topbar-group actions-group">
         <button id="btn-playtest" class="btn btn-secondary" type="button" title="Run headless invariant checks and Playwright plan">Playtest QA</button>
+        <button id="btn-ship-audit" class="btn btn-secondary" type="button" title="Run Build Ship-Readiness Audit (0-100 score &amp; checklist)">Ship Audit</button>
         <button id="btn-export" class="btn btn-accent" type="button" title="Export playable HTML5 / itch.io bundle">Export HTML5</button>
         <button id="btn-runtime" class="btn btn-ghost" type="button" title="Runtime health and co-drive session">Status</button>
       </div>
@@ -182,6 +183,7 @@
             <button class="tab-btn" type="button" role="tab" data-bottom-tab="fx" aria-selected="false">PixelFX &amp; jsfxr Lab</button>
             <button class="tab-btn" type="button" role="tab" data-bottom-tab="scripts" aria-selected="false">Script Editor</button>
             <button class="tab-btn" type="button" role="tab" data-bottom-tab="console" aria-selected="false">Co-Drive &amp; QA</button>
+            <button class="tab-btn" type="button" role="tab" data-bottom-tab="audit" aria-selected="false">Ship Audit</button>
           </nav>
 
           <!-- Asset Tray Pane -->
@@ -308,6 +310,52 @@
               <button id="btn-clear-log" class="btn btn-xs btn-ghost" type="button">Clear Log</button>
             </div>
             <div id="console-log" class="console-log" aria-live="polite"></div>
+          </div>
+
+          <!-- Build Ship-Readiness Audit Pane -->
+          <div id="bottom-pane-audit" class="tab-pane dock-pane">
+            <div class="audit-toolbar">
+              <label class="sr-only" for="audit-export-dir">Export folder to audit (off C:)</label>
+              <input id="audit-export-dir" class="ctrl-input audit-path-input mono" type="text" placeholder="Optional HTML5 export folder (off C:)">
+              <label class="audit-inline-field">
+                <span>Tex KiB</span>
+                <input id="audit-tex-kb" class="ctrl-input num tabular-nums audit-num-input" type="number" min="32" max="16384" value="1024">
+              </label>
+              <label class="audit-inline-field">
+                <span>Audio KiB</span>
+                <input id="audit-aud-kb" class="ctrl-input num tabular-nums audit-num-input" type="number" min="32" max="32768" value="2048">
+              </label>
+              <label class="audit-inline-field">
+                <span>Max Ent</span>
+                <input id="audit-ent-max" class="ctrl-input num tabular-nums audit-num-input" type="number" min="10" max="2000" value="120">
+              </label>
+              <button id="btn-audit-project" class="btn btn-xs btn-primary" type="button">Audit Project</button>
+              <button id="btn-audit-export" class="btn btn-xs btn-secondary" type="button">Audit Export Dir</button>
+            </div>
+            <div class="audit-split">
+              <div class="audit-summary-col">
+                <div id="audit-score-card" class="audit-score-card score-idle">
+                  <div class="audit-score-readout tabular-nums">
+                    <span id="audit-score-value" class="audit-score-value">--</span>
+                    <span class="audit-score-denom">/100</span>
+                  </div>
+                  <div class="audit-score-meta">
+                    <div class="audit-score-badges">
+                      <span id="audit-grade-pill" class="status-pill status-neutral tabular-nums">Grade --</span>
+                      <span id="audit-ship-pill" class="status-pill status-neutral">Not Audited</span>
+                    </div>
+                    <div id="audit-summary-text" class="audit-summary-text">Click Audit Project or enter an exported HTML5 folder to score ship readiness.</div>
+                  </div>
+                </div>
+                <div id="audit-metrics-grid" class="audit-metrics-grid tabular-nums"></div>
+              </div>
+              <div class="audit-detail-col">
+                <div id="audit-checklist-row" class="audit-checklist-row"></div>
+                <div id="audit-findings-list" class="audit-findings-list" aria-live="polite">
+                  <div class="pane-hint">Run Build Ship-Readiness Audit to verify assets, texture/audio budgets, zero CDN leaks, strict CSP, keyboard/touch input, and frame budgets.</div>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
       </section>

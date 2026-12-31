@@ -123,13 +123,14 @@ class GameStudioTests(unittest.TestCase):
         return result
 
     def test_manifest_is_strict_and_complete(self):
+        self.assertLess((ROOT / "rocko-app.json").stat().st_size, 65536)
         manifest = APP.MANIFEST
         self.assertEqual(manifest["app_id"], "rocko-game-studio")
-        self.assertEqual(manifest["version"], "0.3.4")
+        self.assertEqual(manifest["version"], "0.3.5")
         self.assertLess((ROOT / "rocko-app.json").stat().st_size, 65_536)
         tools = {entry["name"]: entry for entry in manifest["tools"]}
-        self.assertEqual(len(tools), 17)
-        self.assertTrue({"bridge_install", "bridge_remove", "bridge_run"}.issubset(tools))
+        self.assertEqual(len(tools), 18)
+        self.assertTrue({"bridge_install", "bridge_remove", "bridge_run", "build_audit"}.issubset(tools))
         forbidden = {"minLength", "maxLength", "minItems", "maxItems", "pattern"}
         for entry in tools.values():
             with self.subTest(tool=entry["name"]):
@@ -238,7 +239,7 @@ class GameStudioTests(unittest.TestCase):
         self.assertTrue(unlocked["ok"])
         status = self.call("runtime_status")
         self.assertTrue(status["ok"])
-        self.assertEqual(status["version"], "0.3.4")
+        self.assertEqual(status["version"], "0.3.5")
         self.assertEqual(status["shared_runtimes_dir"], str(self.shared_dir))
         self.assertIn("packs", status)
 
@@ -1256,6 +1257,262 @@ exit 1
             bt = conn.execute("PRAGMA busy_timeout").fetchone()[0]
             self.assertEqual(jm.lower(), "wal")
             self.assertEqual(bt, 30000)
+
+    def test_build_audit_clean_project_and_exported_html5_bundle(self):
+        self.create_project(template="phaser_2d", project_id="audit-clean")
+        proj_audit = self.call("build_audit", {"project_id": "audit-clean"}, read_only=True)
+        self.assertTrue(proj_audit["ok"], proj_audit)
+        self.assertEqual(proj_audit["target_mode"], "project")
+        self.assertGreaterEqual(proj_audit["score"], 90)
+        self.assertEqual(proj_audit["grade"], "A")
+        self.assertTrue(proj_audit["ship_ready"])
+        self.assertEqual(proj_audit["metrics"]["critical_count"], 0)
+        self.assertEqual(len(proj_audit["checklist"]), 6)
+
+        export_dir = self.data_dir / "audit_clean_export"
+        exported = self.call("export_html5", {"project_id": "audit-clean", "output_dir": str(export_dir)})
+        self.assertTrue(exported["ok"], exported)
+
+        exp_audit = self.call("build_audit", {"export_dir": str(export_dir)}, read_only=True)
+        self.assertTrue(exp_audit["ok"], exp_audit)
+        self.assertEqual(exp_audit["target_mode"], "export_dir")
+        self.assertGreaterEqual(exp_audit["score"], 90)
+        self.assertTrue(exp_audit["ship_ready"])
+        self.assertTrue(exp_audit["metrics"]["csp_meta_present"])
+        self.assertTrue(exp_audit["metrics"]["viewport_meta_present"])
+        self.assertTrue(exp_audit["metrics"]["keyboard_ready"])
+        self.assertEqual(exp_audit["metrics"]["external_url_count"], 0)
+        self.assertEqual(exp_audit["metrics"]["missing_ref_count"], 0)
+        self.assertLess(len(json.dumps(exp_audit, ensure_ascii=True).encode()), APP.RESPONSE_BYTES)
+
+    def test_build_audit_catches_missing_assets_budgets_cdn_csp_and_frame_warnings(self):
+        # 1. Exported folder with missing relative assets, oversized texture/audio, CDN leak, weak CSP, no viewport/input
+        bad_dir = self.data_dir / "bad_export"
+        bad_dir.mkdir(parents=True, exist_ok=True)
+        (bad_dir / "huge_tex.png").write_bytes(b"\x89PNG\r\n\x1a\n" + (b"\x00" * (140 * 1024)))
+        (bad_dir / "huge_sfx.wav").write_bytes(b"RIFF" + (b"\x00" * (160 * 1024)))
+        (bad_dir / "styles.css").write_text(
+            "body { background: url('./missing_bg.png'); }\n",
+            encoding="utf-8",
+        )
+        (bad_dir / "game.js").write_text(
+            "import { x } from './missing_mod.js';\n"
+            "const bad = eval('1+1');\n"
+            "document.body.innerHTML = '<span>hi</span>';\n",
+            encoding="utf-8",
+        )
+        (bad_dir / "index.html").write_text(
+            "<!doctype html><html><head>"
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src *; script-src 'unsafe-inline' 'unsafe-eval'\">"
+            "<link rel=\"stylesheet\" href=\"./styles.css\">"
+            "<script src=\"https://cdn.example.com/phaser.min.js\"></script>"
+            "</head><body>"
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"
+            "<img src=\"./missing_hero.png\" onclick=\"start()\">"
+            "<script type=\"module\" src=\"./game.js\"></script>"
+            "</body></html>",
+            encoding="utf-8",
+        )
+        res = self.call(
+            "build_audit",
+            {"export_dir": str(bad_dir), "max_texture_kb": 64, "max_audio_kb": 64},
+            read_only=True,
+        )
+        self.assertTrue(res["ok"], res)
+        self.assertFalse(res["ship_ready"])
+        self.assertLess(res["score"], 50)
+        finding_ids = {f["id"] for f in res["findings"]}
+        self.assertIn("missing_relative_asset", finding_ids)
+        self.assertIn("missing_css_asset", finding_ids)
+        self.assertIn("missing_js_asset", finding_ids)
+        self.assertIn("oversized_texture", finding_ids)
+        self.assertIn("oversized_audio", finding_ids)
+        self.assertIn("cdn_leak_html", finding_ids)
+        self.assertIn("csp_unsafe_eval", finding_ids)
+        self.assertIn("csp_weak_script_src", finding_ids)
+        self.assertIn("inline_event_handler", finding_ids)
+        self.assertIn("unsafe_eval_in_js", finding_ids)
+        self.assertIn("innerhtml_in_js", finding_ids)
+        self.assertIn("missing_viewport_meta", finding_ids)
+        self.assertIn("no_input_handlers", finding_ids)
+        # SVG XML namespace must NOT count as a CDN leak (only the 1 real CDN script)
+        self.assertEqual(res["metrics"]["external_url_count"], 1)
+
+        # 2. Saved project with frame-budget overload, script CSP/CDN issue, broken refs & undeclared asset license
+        self.create_project(template="phaser_2d", project_id="audit-heavy")
+        rev = 1
+        sc = self.call(
+            "script_write",
+            {
+                "project_id": "audit-heavy",
+                "expected_revision": rev,
+                "path": "scripts/bad.js",
+                "content": "const url = 'https://cdn.example.com/data.json'; fetch(url); eval('1');",
+            },
+        )
+        self.assertTrue(sc["ok"], sc)
+        rev = sc["revision"]
+        tex_file = self.data_dir / "big_sprite.png"
+        tex_file.write_bytes(b"\x89PNG\r\n\x1a\n" + (b"\x01" * (90 * 1024)))
+        imp = self.call(
+            "asset_import",
+            {
+                "project_id": "audit-heavy",
+                "expected_revision": rev,
+                "asset_id": "big-tex",
+                "name": "big_sprite.png",
+                "path": str(tex_file),
+            },
+        )
+        self.assertTrue(imp["ok"], imp)
+        rev = imp["revision"]
+        # Add 15 dynamic entities with VFX to trigger entity budget (max_entities_per_scene=12)
+        for idx in range(12):
+            ed = self.call(
+                "scene_edit",
+                {
+                    "project_id": "audit-heavy",
+                    "expected_revision": rev,
+                    "operation": "add_entity",
+                    "entity": {
+                        "id": f"mob_{idx}",
+                        "name": f"Mob {idx}",
+                        "position": [100 + idx * 20, 200, 0],
+                        "vfx_preset": "spark",
+                        "physics": {"body_type": "dynamic"},
+                    },
+                },
+            )
+            self.assertTrue(ed["ok"], ed)
+            rev = ed["revision"]
+
+        proj_res = self.call(
+            "build_audit",
+            {"project_id": "audit-heavy", "max_texture_kb": 64, "max_entities_per_scene": 12},
+            read_only=True,
+        )
+        self.assertTrue(proj_res["ok"], proj_res)
+        self.assertFalse(proj_res["ship_ready"])
+        proj_ids = {f["id"] for f in proj_res["findings"]}
+        self.assertIn("scene_entity_budget", proj_ids)
+        self.assertIn("oversized_texture", proj_ids)
+        self.assertIn("undeclared_asset_license", proj_ids)
+        self.assertIn("script_external_url", proj_ids)
+        self.assertIn("script_unsafe_eval", proj_ids)
+        self.assertIn("script_network_call", proj_ids)
+
+    def test_audit_real_markup_and_unique_refs(self):
+        (self.data_dir / "hero one.png").touch()
+        (self.data_dir / "index.html").write_text("""
+            <!-- <script src="//ignored.invalid"></script> -->
+            <meta content="default-src 'none'" http-equiv=Content-Security-Policy>
+            <meta name=viewport content="width=device-width">
+            <img src=hero%20one.png?v=1><img data-src="unused.png" src=lost.png>
+            <script src="//cdn.example/lib.js"></script>
+            <style>canvas {touch-action:none;background:url(https://cdn.example/bg.png)}</style>
+            <script>
+            // https://example.org/docs pointerdown
+            const ns = 'http://www.w3.org/2000/svg';
+            import './missing.js';
+            addEventListener('keydown', move);
+            </script>""", encoding="utf-8")
+        report = self.call("build_audit", {"export_dir": str(self.data_dir)})
+        m = report["metrics"]
+        self.assertEqual(m["external_url_count"], 2)
+        self.assertEqual(m["missing_ref_count"], 2)
+        self.assertTrue(m["keyboard_ready"] and m["viewport_meta_present"] and m["csp_meta_present"])
+        self.assertFalse(m["touch_ready"])
+        self.assertEqual(report["categories"]["csp_compliance"]["status"], "pass")
+
+    def test_audit_policy_fallback_and_pointer_handler(self):
+        (self.data_dir / "index.html").write_text("""
+            <meta content="img-src 'self'" http-equiv="Content-Security-Policy">
+            <canvas onpointerup="jump()"></canvas>
+            <script>const src = 'https://cdn.example/a.js'</script>""", encoding="utf-8")
+        report = self.call("build_audit", {"export_dir": str(self.data_dir)})
+        self.assertTrue(report["metrics"]["touch_ready"])
+        ids = {f["id"] for f in report["findings"]}
+        self.assertTrue({"inline_event_handler", "csp_weak_script_src", "cdn_leak_js"} <= ids)
+
+    def test_audit_large_game_data_and_exact_padded_budget(self):
+        exact = base64.b64encode(bytes(32768)).decode()
+        over = base64.b64encode(bytes(32769)).decode()
+        audio = base64.b64encode(bytes(2048 * 1024 + 1)).decode()
+        payload = json.dumps({"assets": [{"kind": "audio", "data": audio}]})
+        (self.data_dir / "index.html").write_text(
+            f'<script id="game-data" type="application/json">{payload}</script>'
+            f'<img src="data:image/png;base64,{exact}">', encoding="utf-8")
+        (self.data_dir / "theme.css").write_text(
+            f'body{{background:url(data:image/png;base64,{over[:20]}\n{over[20:]})}}',
+            encoding="utf-8")
+        report = self.call("build_audit", {"export_dir": str(self.data_dir), "max_texture_kb": 32})
+        self.assertEqual(report["metrics"]["textures_count"], 2)
+        self.assertIn("oversized_embedded_audio", {f["id"] for f in report["findings"]})
+        self.assertEqual([f["target"] for f in report["findings"] if f["id"] == "oversized_inline_texture"],
+                         ["theme.css"])
+
+    def test_audit_malformed_receipt_and_embedded_project(self):
+        (self.data_dir / "receipt.json").write_text('{"files":[null]}', encoding="utf-8")
+        (self.data_dir / "index.html").write_text(
+            '<script id="game-data" type="application/json">{"project":{"scenes":[{}]}}</script>',
+            encoding="utf-8")
+        report = self.call("build_audit", {"export_dir": str(self.data_dir)})
+        self.assertTrue({"invalid_receipt_json", "invalid_game_data"} <= {f["id"] for f in report["findings"]})
+
+    def test_audit_ref_guards_and_file_limit(self):
+        root = self.data_dir
+        for ref in ("C:/blocked", "/mnt/c/blocked", "../outside", "%2e%2e/outside", "//server/share", "bad%00"):
+            with patch.object(os, "lstat", side_effect=AssertionError("unexpected lookup")):
+                self.assertIsNone(APP.exports._audit_file(root, root, ref))
+        info = unittest.mock.Mock(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        with patch.object(os, "lstat", return_value=info):
+            with self.assertRaises(APP.storage.StudioError):
+                APP.storage.assert_no_symlinks(root)
+        (root / "index.html").touch()
+        (root / "game.js").touch()
+        with patch.object(APP.exports, "_MAX_AUDIT_FILES", 1):
+            report = self.call("build_audit", {"export_dir": str(root)})
+        self.assertIn("audit_incomplete", {f["id"] for f in report["findings"]})
+
+    def test_standalone_audit_budget_and_input(self):
+        source = (ROOT / "ui/app.js").read_text(encoding="utf-8")
+        code = source[source.index("function computeLocalBuildAudit"):source.index("function renderBuildAudit")]
+        code += """
+        function clampNum(n, lo, hi, fallback) { return n ?? fallback; }
+        const proj = {assets:[{kind:'audio',size_bytes:100000},{kind:'sprite',size_bytes:33000}],
+          scripts:[{id:'ok',content:"const ns='http://www.w3.org/2000/svg'; // touch-action"}],
+          scenes:[{entities:[{id:'player',script_id:'ok'},{script_id:'missing'}]}]};
+        console.log(JSON.stringify(computeLocalBuildAudit(proj,{max_audio_kb:32,max_texture_kb:32})));
+        """
+        report = json.loads(subprocess.check_output(["node", "-"], input=code, text=True))
+        self.assertFalse(report["metrics"]["touch_ready"])
+        self.assertEqual(report["metrics"]["external_url_count"], 0)
+        self.assertEqual(report["metrics"]["missing_ref_count"], 1)
+        self.assertTrue({"oversized_texture", "oversized_audio"} <= {f["id"] for f in report["findings"]})
+
+    def test_build_audit_validation_and_c_drive_blocking(self):
+        missing_both = self.call("build_audit", {}, read_only=True)
+        self.assertFalse(missing_both["ok"])
+        self.assertEqual(missing_both["error"]["status"], 400)
+
+        for bad_dir in ("C:/Windows/Temp", "/mnt/c/Users/Public", str(self.data_dir / "../escape")):
+            with self.subTest(bad_dir=bad_dir):
+                bad = self.call("build_audit", {"export_dir": bad_dir}, read_only=True)
+                self.assertFalse(bad["ok"])
+                self.assertEqual(bad["error"]["status"], 400)
+
+        # UI Ship Audit panel and strict CSP hygiene
+        ui_html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        ui_js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertNotIn("unsafe-inline", ui_html)
+        self.assertIn("bottom-pane-audit", ui_html)
+        self.assertIn("tabular-nums", ui_html)
+        self.assertIn("build_audit", ui_js)
+        for ui_file in (ROOT / "ui").glob("*"):
+            if ui_file.is_file():
+                txt = ui_file.read_text(encoding="utf-8")
+                for bad in ("innerHTML", "eval(", "new Function", "fetch(", "http://", "https://"):
+                    self.assertNotIn(bad, txt, f"{ui_file.name} must not contain {bad}")
 
 
 if __name__ == "__main__":

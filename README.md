@@ -22,7 +22,7 @@
 
 ---
 
-Rocko Game Studio `v0.3.3` is a local, co-driven workbench for editing and playtesting 2D and 3D game projects inside Agent Rocko's sandboxed Canvas. It provides an interactive 2D/3D viewport, 17 typed Python tools, isolated SQLite project persistence, deterministic PixelFX &amp; jsfxr-style effect generation, self-contained HTML5 Canvas export, and **real 1-click install, remove, and live execution** for optional Raea, Godot 4, RaySynapse WebGPU, and JS engine packs stored strictly off `C:`.
+Rocko Game Studio `v0.3.5` is a local, co-driven workbench for editing and playtesting 2D and 3D game projects inside Agent Rocko's sandboxed Canvas. It provides an interactive 2D/3D viewport, 18 typed Python tools, isolated SQLite project persistence, deterministic PixelFX &amp; jsfxr-style effect generation, self-contained HTML5 Canvas export, Build Ship-Readiness Audits (`build_audit`), and **real 1-click install, remove, and live execution** for optional Raea, Godot 4, RaySynapse WebGPU, and JS engine packs stored strictly off `C:`.
 
 ## What it provides
 
@@ -30,7 +30,7 @@ Rocko Game Studio `v0.3.3` is a local, co-driven workbench for editing and playt
 - Revision-checked scene edits (`scene_edit`) and SHA-256-checked script writes (`script_write`).
 - Project asset tray (`asset_import`) for contained local GLB/OBJ/WAV/MIDI/PNG/JPEG files and procedural sprite/material metadata.
 - Deterministic PixelFX-style particle parameters and retro PCM WAV sound effects (`fx_synth`).
-- Headless scene/script invariant checks and generated Playwright verification specs (`playtest_plan`, `preflight`).
+- Headless scene/script invariant checks, Build Ship-Readiness Audits (`0–100` score &amp; checklist for missing relative assets, oversized textures/audio, external CDN leaks, CSP compliance, mobile touch/keyboard input, and entity/scene frame budgets), and generated Playwright verification specs (`playtest_plan`, `preflight`, `build_audit`).
 - Self-contained portable HTML5 Canvas export (`export_html5`) with `index.html`, `assets-manifest.json`, and SHA-256 `receipt.json`.
   - **Honest export scope:** `export_html5` outputs a portable single-page HTML5 Canvas bundle (usable offline or uploaded to itch.io). Rocko Game Studio does **not** compile PWA service workers or Electron/Tauri desktop `.exe` binaries.
 - **1-Click Engine Bridges &amp; Packages (`bridge_install`, `bridge_remove`, `bridge_run`, `bridge_status`, `bridge_sync_plan`):**
@@ -44,7 +44,7 @@ Rocko Game Studio `v0.3.3` is a local, co-driven workbench for editing and playt
 
 ## Install and run
 
-This app targets the Agent Rocko app host and Python 3.14.7 using only the Python standard library (`requirements: []`). Open `ui/index.html` in the host Canvas and use the app bridge to call the 17 tools listed in `rocko-app.json`. The UI runs in the host's opaque-origin iframe with strict CSP and zero external CDN URLs.
+This app targets the Agent Rocko app host and Python 3.14.7 using only the Python standard library (`requirements: []`). Open `ui/index.html` in the host Canvas and use the app bridge to call the 18 tools listed in `rocko-app.json`. The UI runs in the host's opaque-origin iframe with strict CSP and zero external CDN URLs.
 
 For a local source checkout, run the pure-stdlib test suite from the repository root:
 
@@ -58,18 +58,18 @@ python3 -m unittest discover -s tests -v
 2. Create a project with `project_create`, choosing a template and a unique project ID. Keep any project root under `/var/lib/agent-rocko` or `/mnt/e`.
 3. Read the current document and revision with `project_get` before editing.
 4. Apply `scene_edit`, `script_write`, and `asset_import` using the current `expected_revision` or `expected_sha256`. On a `409` conflict, read the project again and reconcile the edit.
-5. Use `playtest_plan` and `preflight` to inspect scenes, scripts, assets, licensing, and export readiness.
+5. Use `playtest_plan`, `preflight`, and `build_audit` to inspect scenes, scripts, assets, licensing, CSP/CDN hygiene, input readiness, frame budgets, and export readiness.
 6. Export a portable web bundle with `export_html5`, or install and run an optional runtime via `bridge_install` and `bridge_run` (or use the **Bridges** tab's 1-Click Install &amp; Run controls with the license confirmation checkbox).
 
 Mutating tools (`project_create`, `scene_edit`, `script_write`, `asset_import`, `export_html5`, `bridge_install`, `bridge_remove`, `bridge_run`, and write actions on `game_session_state`) reject requests in a `read_only` context. Local paths are checked for containment, `C:` prohibition, restricted components, and symlink traversal.
 
-## Tool surface (17 Tools)
+## Tool surface (18 Tools)
 
 The manifest (`rocko-app.json`) is authoritative for exact argument schemas:
 
 - **Projects &amp; Scenes:** `project_list`, `project_create`, `project_get`, `scene_edit`
 - **Scripts &amp; Assets:** `script_write`, `asset_import`
-- **Effects &amp; QA:** `fx_synth`, `playtest_plan`, `preflight`
+- **Effects, Audit &amp; QA:** `fx_synth`, `playtest_plan`, `preflight`, `build_audit`
 - **Export &amp; Managed Bridges:** `export_html5`, `bridge_status`, `bridge_sync_plan`, `bridge_install`, `bridge_remove`, `bridge_run`
 - **Collaboration &amp; Health:** `game_session_state`, `runtime_status`
 
@@ -87,7 +87,7 @@ This app is built for [**Agent Rocko**](https://github.com/aivrar/AgentRocko) �
 | [**Rocko App Manager**](https://github.com/aivrar/rocko-app-manager) | `v1.2.2` | Starter hub & visual App Builder — pin apps, wrap GitHub repos, design `rocko-app.json` blueprints | [Wiki](https://github.com/aivrar/rocko-app-manager/wiki) · [Releases](https://github.com/aivrar/rocko-app-manager/releases) |
 | [**Rocko DAW**](https://github.com/aivrar/rocko-daw) | `v0.4.1` | AI-native multi-track DAW — tactile piano roll, live stereo oscilloscope & FFT, per-track FX rack, FluidSynth WAV synthesis, Overtone 48 kHz mastering & ACE-Step 1.5 | [Wiki](https://github.com/aivrar/rocko-daw/wiki) · [Releases](https://github.com/aivrar/rocko-daw/releases) |
 | [**Rocko 3D Studio**](https://github.com/aivrar/rocko-3d-studio) | `v0.4.2` | 3D Asset Factory — WebGL2 Cook-Torrance PBR viewport, shared `ashen_core` rendering, opt-in installers (`TRELLIS.2`, `TripoSR`, `UniRig`, `Hunyuan3D-2`, `HY-Motion-1.0`, `nerfstudio`) & procedural meshes | [Wiki](https://github.com/aivrar/rocko-3d-studio/wiki) · [Releases](https://github.com/aivrar/rocko-3d-studio/releases) |
-| **Rocko Game Studio** *(this app)* | `v0.3.3` | Co-driven 2D & 3D playable game workbench — JS engine packs (Three.js/PlayCanvas/Phaser/Rapier/Gelatin/Rigby2D), Godot 4, shared Raea MP4 render & portable HTML5 export | [Wiki](https://github.com/aivrar/rocko-game-studio/wiki) · [Releases](https://github.com/aivrar/rocko-game-studio/releases) |
+| **Rocko Game Studio** *(this app)* | `v0.3.5` | Co-driven 2D & 3D playable game workbench — JS engine packs (Three.js/PlayCanvas/Phaser/Rapier/Gelatin/Rigby2D), Godot 4, shared Raea MP4 render, Build Ship-Readiness Audit & portable HTML5 export | [Wiki](https://github.com/aivrar/rocko-game-studio/wiki) · [Releases](https://github.com/aivrar/rocko-game-studio/releases) |
 | [**Rocko CAD Studio**](https://github.com/aivrar/rocko-cad-studio) | `v0.3.1` | Code-first parametric mechanical CAD & 3D printing workbench in millimeters — CNC 3D viewport, printability checks, CadQuery/OpenSCAD/FreeCAD installers & binary STL/OBJ export | [Wiki](https://github.com/aivrar/rocko-cad-studio/wiki) · [Releases](https://github.com/aivrar/rocko-cad-studio/releases) |
 | [**Rocko Motion Studio**](https://github.com/aivrar/rocko-motion-studio) | `v0.3.3` | Code-first 60 FPS motion graphics, explainers & launch video workbench — shared `raea` & `ashen_core`, `openmontage`, `bloodshot`, beat-synced timeline, Brand Kits & VME handoff | [Wiki](https://github.com/aivrar/rocko-motion-studio/wiki) · [Releases](https://github.com/aivrar/rocko-motion-studio/releases) |
 | [**Rocko Code IDE**](https://github.com/aivrar/rocko-code-ide) | `v0.1.2` | VS Code-inspired co-driven codebase workbench — live diffs, SHA-256 locking, local Git, diagnostics, bounded runner & Stage 2 OpenVSCode status | [Wiki](https://github.com/aivrar/rocko-code-ide/wiki) · [Releases](https://github.com/aivrar/rocko-code-ide/releases) |

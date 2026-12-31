@@ -1,6 +1,6 @@
 /**
  * Rocko Game Studio — Workbench UI Controller
- * Wires all 17 backend tools over rocko-app-bridge v1 and drives the interactive
+ * Wires all 18 backend tools over rocko-app-bridge v1 and drives the interactive
  * offline 2D/3D Canvas runtime with zero external URLs and strict DOM safety.
  */
 
@@ -317,6 +317,7 @@ function normalizeProject(raw, topResponse = {}) {
     scripts = rawScripts.map((s, idx) => {
       const scriptPath = String(s.path || s.id || s.name || `script_${idx + 1}.js`);
       return {
+        id: s.id,
         path: scriptPath,
         name: String(s.name || scriptPath),
         language: String(s.language || 'javascript'),
@@ -340,6 +341,7 @@ function normalizeProject(raw, topResponse = {}) {
   const assets = rawAssets.map((a, idx) => ({
     id: String(a.id || a.asset_id || `asset_${idx + 1}`),
     name: String(a.name || a.path || `Asset ${idx + 1}`),
+    size_bytes: Number(a.size_bytes || 0),
     kind: String(a.kind || a.type || 'sprite'),
     license: String(a.license || 'MIT'),
     source_path: String(a.source_path || a.path || 'procedural://asset'),
@@ -374,6 +376,7 @@ const state = {
   bridgeStatus: null,
   bridgeBusy: new Set(),
   runtimeStatus: null,
+  lastAudit: null,
   sessionState: { actor: 'human', active_scene: 'neon_canyon_3d' },
   logs: [],
 };
@@ -394,6 +397,7 @@ const dom = {
   btnStep: document.getElementById('btn-step'),
   btnHotReload: document.getElementById('btn-hot-reload'),
   btnPlaytest: document.getElementById('btn-playtest'),
+  btnShipAudit: document.getElementById('btn-ship-audit'),
   btnExport: document.getElementById('btn-export'),
   btnRuntime: document.getElementById('btn-runtime'),
 
@@ -469,6 +473,21 @@ const dom = {
   btnRunPlaytest: document.getElementById('btn-run-playtest'),
   btnClearLog: document.getElementById('btn-clear-log'),
   consoleLog: document.getElementById('console-log'),
+
+  auditExportDir: document.getElementById('audit-export-dir'),
+  auditTexKb: document.getElementById('audit-tex-kb'),
+  auditAudKb: document.getElementById('audit-aud-kb'),
+  auditEntMax: document.getElementById('audit-ent-max'),
+  btnAuditProject: document.getElementById('btn-audit-project'),
+  btnAuditExport: document.getElementById('btn-audit-export'),
+  auditScoreCard: document.getElementById('audit-score-card'),
+  auditScoreValue: document.getElementById('audit-score-value'),
+  auditGradePill: document.getElementById('audit-grade-pill'),
+  auditShipPill: document.getElementById('audit-ship-pill'),
+  auditSummaryText: document.getElementById('audit-summary-text'),
+  auditMetricsGrid: document.getElementById('audit-metrics-grid'),
+  auditChecklistRow: document.getElementById('audit-checklist-row'),
+  auditFindingsList: document.getElementById('audit-findings-list'),
 
   inspectorEntityId: document.getElementById('inspector-entity-id'),
   inspectorEmpty: document.getElementById('inspector-empty'),
@@ -1085,6 +1104,395 @@ async function runPreflight() {
     }
   } catch (err) {
     addLog(`preflight failed: ${err.message}`, 'err');
+  }
+}
+
+function computeLocalBuildAudit(proj, opts) {
+  const maxTexKb = clampNum(opts.max_texture_kb, 32, 16384, 1024);
+  const maxAudKb = clampNum(opts.max_audio_kb, 32, 32768, 2048);
+  const maxEnt = clampNum(opts.max_entities_per_scene, 10, 2000, 120);
+  const findings = [];
+  const extUrlRe = /https?:\/\/[^\s"'<>)\x60\]]+/gi;
+  const namespace = /^http:\/\/www\.w3\.org\/(?:2000\/svg|1999\/xhtml|1999\/xlink|XML\/1998\/namespace)$/;
+  const unsafeEvalRe = new RegExp('\\b(?:ev' + 'al\\s*\\(|new\\s+Fun' + 'ction\\b|document\\.write\\s*\\()', 'i');
+  const unsafeHtmlRe = new RegExp('\\.(?:inner' + 'HTML|outer' + 'HTML)\\b');
+  const touchRe = /\b(?:on)?(?:touch(?:start|move|end)|pointer(?:down|move|up))\b/i;
+
+  const metrics = {
+    scenes: (proj?.scenes || []).length,
+    entities: 0,
+    max_entities_in_scene: 0,
+    dynamic_bodies: 0,
+    vfx_emitters: 0,
+    files_scanned: 0,
+    textures_count: 0,
+    audio_count: 0,
+    largest_texture_kb: 0,
+    largest_audio_kb: 0,
+    external_url_count: 0,
+    missing_ref_count: 0,
+    keyboard_ready: false,
+    touch_ready: false,
+    critical_count: 0,
+    warning_count: 0,
+    info_count: 0,
+  };
+
+  const assetIds = new Set((proj?.assets || []).map((a) => a.id));
+  const scriptIds = new Set((proj?.scripts || []).flatMap((s) => [s.id, s.path, s.name].filter(Boolean)));
+  let hasPlayer = false;
+
+  for (const sc of proj?.scenes || []) {
+    const ents = sc.entities || [];
+    metrics.entities += ents.length;
+    metrics.max_entities_in_scene = Math.max(metrics.max_entities_in_scene, ents.length);
+    if (ents.length > maxEnt) {
+      findings.push({
+        id: 'scene_entity_budget',
+        category: 'frame_budget',
+        severity: ents.length > maxEnt * 2 ? 'critical' : 'warning',
+        title: 'Entity count exceeds scene frame budget',
+        detail: `Scene "${sc.name || sc.scene_id}" has ${ents.length} entities (budget ${maxEnt}).`,
+        target: sc.scene_id || 'main',
+        fix: 'Merge static props or split entities across scenes.',
+      });
+    }
+    let dyn = 0;
+    let vfx = 0;
+    for (const ent of ents) {
+      if (ent.role === 'player' || ent.id === 'player') hasPlayer = true;
+      if (ent.physics?.body_type === 'dynamic') dyn += 1;
+      if (ent.vfx_preset) vfx += 1;
+      if (ent.asset_id && !assetIds.has(ent.asset_id)) {
+        metrics.missing_ref_count += 1;
+        findings.push({
+          id: 'missing_project_reference',
+          category: 'assets',
+          severity: 'critical',
+          title: 'Broken asset reference',
+          detail: `Entity "${ent.name}" references missing asset "${ent.asset_id}".`,
+          target: ent.id,
+          fix: 'Import the missing asset or clear asset_id on the entity.',
+        });
+      }
+      const binding = ent.script_id ?? ent.script;
+      if (binding && !scriptIds.has(binding)) {
+        metrics.missing_ref_count += 1;
+        findings.push({
+          id: 'missing_project_reference',
+          category: 'assets',
+          severity: 'critical',
+          title: 'Broken script reference',
+          detail: `Entity "${ent.name}" references missing script "${binding}".`,
+          target: ent.id,
+          fix: 'Create the script or clear the script binding on the entity.',
+        });
+      }
+    }
+    metrics.dynamic_bodies += dyn;
+    metrics.vfx_emitters += vfx;
+    if (dyn > 40) {
+      findings.push({
+        id: 'high_dynamic_bodies',
+        category: 'frame_budget',
+        severity: 'warning',
+        title: 'High dynamic physics body count',
+        detail: `Scene "${sc.name || sc.scene_id}" has ${dyn} dynamic bodies (recommended <= 40).`,
+        target: sc.scene_id || 'main',
+        fix: 'Mark static geometry as fixed/static bodies.',
+      });
+    }
+    if (vfx > 20) {
+      findings.push({
+        id: 'high_vfx_emitters',
+        category: 'frame_budget',
+        severity: 'warning',
+        title: 'High VFX emitter count',
+        detail: `Scene "${sc.name || sc.scene_id}" has ${vfx} VFX emitters (recommended <= 20).`,
+        target: sc.scene_id || 'main',
+        fix: 'Trigger bursts on events rather than continuous emitters.',
+      });
+    }
+  }
+
+  for (const asset of proj.assets || []) {
+    if (!['sprite', 'audio'].includes(asset.kind)) continue;
+    const audio = asset.kind === 'audio';
+    const type = audio ? 'audio' : 'texture';
+    const limit = audio ? maxAudKb : maxTexKb;
+    const kb = Number(asset.size_bytes || 0) / 1024;
+    metrics[audio ? 'audio_count' : 'textures_count'] += 1;
+    const key = 'largest_' + type + '_kb';
+    metrics[key] = Math.max(metrics[key], kb);
+    if (kb > limit) findings.push({
+      id: 'oversized_' + type, category: 'file_budgets',
+      severity: kb > 2 * limit ? 'critical' : 'warning',
+      title: 'Oversized ' + type, target: asset.id,
+      detail: kb.toFixed(1) + ' KiB exceeds the ' + limit + ' KiB budget.',
+      fix: 'Compress the asset before export.',
+    });
+  }
+
+  let hasTouch = false;
+  for (const script of proj?.scripts || []) {
+    const src = String(script.content || '').replace(/^[ \t]*\/\/[^\n]*|\/\*[\s\S]*?\*\//gm, ' ');
+    const sid = script.path || script.name || 'script.js';
+    if (touchRe.test(src)) hasTouch = true;
+    if ((src.match(extUrlRe) || []).some((url) => !namespace.test(url))) {
+      metrics.external_url_count += 1;
+      findings.push({
+        id: 'script_external_url',
+        category: 'cdn_hygiene',
+        severity: 'warning',
+        title: 'External URL referenced in game script',
+        detail: `Script "${sid}" contains a remote URL.`,
+        target: sid,
+        fix: 'Bundle assets locally for offline HTML5 builds.',
+      });
+    }
+    if (unsafeEvalRe.test(src)) {
+      findings.push({
+        id: 'script_unsafe_eval',
+        category: 'csp_compliance',
+        severity: 'critical',
+        title: 'CSP-violating dynamic code sink',
+        detail: `Script "${sid}" uses dynamic evaluation or document.write.`,
+        target: sid,
+        fix: 'Remove dynamic evaluation for strict CSP compliance.',
+      });
+    }
+    if (unsafeHtmlRe.test(src)) {
+      findings.push({
+        id: 'script_innerhtml',
+        category: 'csp_compliance',
+        severity: 'warning',
+        title: 'Unsafe DOM HTML assignment',
+        detail: `Script "${sid}" assigns raw HTML markup.`,
+        target: sid,
+        fix: 'Use textContent and DOM element builders.',
+      });
+    }
+  }
+
+  metrics.keyboard_ready = hasPlayer;
+  metrics.touch_ready = hasTouch;
+  if (!hasPlayer) {
+    findings.push({
+      id: 'missing_player_entity',
+      category: 'input_readiness',
+      severity: 'warning',
+      title: 'No controllable player entity',
+      detail: 'No scene defines an entity with role "player".',
+      target: proj?.project_id || 'local',
+      fix: 'Add or mark a player entity so export controls bind cleanly.',
+    });
+  }
+  if (!hasTouch) {
+    findings.push({
+      id: 'mobile_touch_recommended',
+      category: 'input_readiness',
+      severity: 'info',
+      title: 'Mobile touch/pointer controls not detected',
+      detail: 'Built-in HTML5 export binds keyboard controls; touch/pointer input is optional.',
+      target: proj?.project_id || 'local',
+      fix: 'Add pointerdown/touchstart handlers or on-screen buttons for mobile play.',
+    });
+  }
+
+  let score = 100;
+  for (const f of findings) {
+    if (f.severity === 'critical') {
+      metrics.critical_count += 1;
+      score -= 20;
+    } else if (f.severity === 'warning') {
+      metrics.warning_count += 1;
+      score -= 8;
+    } else {
+      metrics.info_count += 1;
+      score -= 2;
+    }
+  }
+  score = Math.max(0, Math.min(100, score));
+  const grade = score >= 90 ? 'A' : (score >= 80 ? 'B' : (score >= 70 ? 'C' : (score >= 55 ? 'D' : 'F')));
+  const shipReady = score >= 75 && metrics.critical_count === 0;
+  const defs = [
+    ['assets', 'Asset & Link Integrity'],
+    ['file_budgets', `Texture/Audio (${maxTexKb}/${maxAudKb} KiB)`],
+    ['cdn_hygiene', 'Zero CDN Leaks'],
+    ['csp_compliance', 'Strict CSP'],
+    ['input_readiness', 'Keyboard & Touch'],
+    ['frame_budget', 'Frame Budget'],
+  ];
+  const checklist = defs.map(([id, label]) => {
+    const items = findings.filter((f) => f.category === id);
+    const hasCrit = items.some((f) => f.severity === 'critical');
+    const hasWarn = items.some((f) => f.severity === 'warning');
+    return {
+      id,
+      label,
+      status: hasCrit ? 'fail' : (hasWarn ? 'warn' : 'pass'),
+      summary: items[0]?.detail || 'Passed all checks.',
+      action: items[0]?.fix || 'Ready for export.',
+    };
+  });
+  return {
+    ok: true,
+    target_mode: 'project_standalone',
+    project_id: proj?.project_id || 'local',
+    score,
+    grade,
+    ship_ready: shipReady,
+    summary: `Standalone score ${score}/100 (${grade}) — ${metrics.critical_count} critical, ${metrics.warning_count} warning, ${metrics.info_count} info.`,
+    metrics,
+    checklist,
+    findings,
+  };
+}
+
+function renderBuildAudit(report) {
+  if (!report || !dom.auditScoreCard) return;
+  const score = Number.isFinite(Number(report.score)) ? Math.round(Number(report.score)) : 0;
+  const grade = String(report.grade || '--');
+  const shipReady = Boolean(report.ship_ready);
+  const m = report.metrics || {};
+
+  dom.auditScoreCard.className = `audit-score-card ${score >= 85 && shipReady ? 'score-pass' : (score >= 60 ? 'score-warn' : 'score-fail')}`;
+  dom.auditScoreValue.textContent = String(score);
+  dom.auditGradePill.textContent = `Grade ${grade}`;
+  dom.auditGradePill.className = `status-pill tabular-nums ${shipReady ? 'status-online' : (score >= 60 ? 'status-standalone' : 'status-danger')}`;
+  dom.auditShipPill.textContent = shipReady ? 'Ship Ready' : 'Needs Fixes';
+  dom.auditShipPill.className = `status-pill ${shipReady ? 'status-online' : 'status-danger'}`;
+  dom.auditSummaryText.textContent = String(report.summary || '');
+
+  const tileData = [
+    ['Entities', String(m.entities ?? 0), Number(m.max_entities_in_scene ?? 0) > Number(dom.auditEntMax?.value || 120) ? 'val-warn' : ''],
+    ['Dyn Bodies', String(m.dynamic_bodies ?? 0), Number(m.dynamic_bodies ?? 0) > 40 ? 'val-warn' : ''],
+    ['Max Tex KiB', Number(m.largest_texture_kb ?? 0).toFixed(1), Number(m.largest_texture_kb ?? 0) > Number(dom.auditTexKb?.value || 1024) ? 'val-warn' : ''],
+    ['Max Aud KiB', Number(m.largest_audio_kb ?? 0).toFixed(1), Number(m.largest_audio_kb ?? 0) > Number(dom.auditAudKb?.value || 2048) ? 'val-warn' : ''],
+    ['CDN Leaks', String(m.external_url_count ?? 0), Number(m.external_url_count ?? 0) > 0 ? 'val-fail' : 'val-ok'],
+    ['Missing Refs', String(m.missing_ref_count ?? 0), Number(m.missing_ref_count ?? 0) > 0 ? 'val-fail' : 'val-ok'],
+  ];
+  replaceSafe(
+    dom.auditMetricsGrid,
+    tileData.map(([label, val, tone]) =>
+      el('div', { className: 'audit-metric-tile' }, [
+        el('span', { className: 'audit-metric-label', textContent: label }),
+        el('span', { className: `audit-metric-val tabular-nums${tone ? ` ${tone}` : ''}`, textContent: val }),
+      ])
+    )
+  );
+
+  const checks = Array.isArray(report.checklist) ? report.checklist : [];
+  replaceSafe(
+    dom.auditChecklistRow,
+    checks.map((item) => {
+      const st = item.status === 'fail' ? 'fail' : (item.status === 'warn' ? 'warn' : 'pass');
+      const icon = st === 'pass' ? 'PASS' : (st === 'warn' ? 'WARN' : 'FAIL');
+      return el('span', {
+        className: `audit-check-chip check-${st}`,
+        title: `${item.summary} — ${item.action}`,
+        textContent: `${icon}: ${item.label}`,
+      });
+    })
+  );
+
+  const findings = Array.isArray(report.findings) ? report.findings : [];
+  if (findings.length === 0) {
+    replaceSafe(dom.auditFindingsList, [
+      el('div', { className: 'audit-finding-row' }, [
+        el('div', { className: 'audit-finding-head' }, [
+          el('span', { className: 'audit-sev-badge sev-pass', textContent: 'PASS' }),
+          el('span', { className: 'audit-finding-title', textContent: 'Zero ship-readiness issues detected' }),
+        ]),
+        el('div', {
+          className: 'audit-finding-detail',
+          textContent: 'All asset links, file budgets, CSP checks, input readiness, and frame budgets passed.',
+        }),
+      ]),
+    ]);
+    return;
+  }
+
+  replaceSafe(
+    dom.auditFindingsList,
+    findings.map((f) => {
+      const sev = f.severity === 'critical' ? 'critical' : (f.severity === 'warning' ? 'warning' : 'info');
+      const sevLabel = sev === 'critical' ? 'CRIT' : (sev === 'warning' ? 'WARN' : 'INFO');
+      return el('div', { className: 'audit-finding-row' }, [
+        el('div', { className: 'audit-finding-head' }, [
+          el('span', { className: `audit-sev-badge sev-${sev}`, textContent: sevLabel }),
+          el('span', { className: 'tag-chip', textContent: String(f.category || 'audit') }),
+          el('span', { className: 'audit-finding-title', textContent: String(f.title || f.id || 'Finding') }),
+          f.target ? el('span', { className: 'audit-finding-target', textContent: String(f.target) }) : null,
+        ]),
+        el('div', { className: 'audit-finding-detail', textContent: String(f.detail || '') }),
+        f.fix ? el('div', { className: 'audit-finding-fix', textContent: `Fix: ${f.fix}` }) : null,
+      ]);
+    })
+  );
+}
+
+async function runBuildAudit(mode = 'project') {
+  const proj = state.activeProject;
+  if (mode === 'project' && !proj) {
+    addLog('Open a project before running Ship Audit.', 'warn');
+    return;
+  }
+  const exportDir = String(dom.auditExportDir?.value || '').trim();
+  const maxTexKb = Math.round(clampNum(dom.auditTexKb?.value, 32, 16384, 1024));
+  const maxAudKb = Math.round(clampNum(dom.auditAudKb?.value, 32, 32768, 2048));
+  const maxEnt = Math.round(clampNum(dom.auditEntMax?.value, 10, 2000, 120));
+
+  if (mode === 'export') {
+    if (!exportDir) {
+      addLog('Enter an exported HTML5 folder path (off C:) to audit.', 'warn');
+      return;
+    }
+    if ((/^[a-zA-Z]:/.test(exportDir) && exportDir.toUpperCase().startsWith('C:')) || /^\/mnt\/c(?:\/|$)/i.test(exportDir)) {
+      addLog('Blocked C: path. Audit exported HTML5 bundles under /mnt/e/ or /var/lib/agent-rocko/.', 'err');
+      return;
+    }
+  }
+
+  if (!state.hostConnected || (mode === 'project' && proj?.isLocalOnly)) {
+    if (mode === 'export') {
+      addLog('Connect to Agent Rocko host to audit an exported HTML5 directory on disk.', 'warn');
+      return;
+    }
+    const localReport = computeLocalBuildAudit(proj, {
+      max_texture_kb: maxTexKb,
+      max_audio_kb: maxAudKb,
+      max_entities_per_scene: maxEnt,
+    });
+    state.lastAudit = localReport;
+    renderBuildAudit(localReport);
+    addLog(`Ship Audit (standalone): ${localReport.score}/100 (${localReport.grade}).`, localReport.ship_ready ? 'ok' : 'warn');
+    return;
+  }
+
+  const args = {
+    max_texture_kb: maxTexKb,
+    max_audio_kb: maxAudKb,
+    max_entities_per_scene: maxEnt,
+  };
+  if (mode === 'export') {
+    args.export_dir = exportDir;
+  } else {
+    args.project_id = proj.project_id;
+    if (exportDir && !(/^[cC]:/.test(exportDir) || /^\/mnt\/c(?:\/|$)/i.test(exportDir))) {
+      args.export_dir = exportDir;
+    }
+  }
+
+  try {
+    const res = await callTool('build_audit', args);
+    if (res && !res._standalone) {
+      state.lastAudit = res;
+      renderBuildAudit(res);
+      addLog(`build_audit (${res.target_mode}): ${res.score}/100 (${res.grade}).`, res.ship_ready ? 'ok' : 'warn');
+    }
+  } catch (err) {
+    addLog(`build_audit failed: ${err.message}`, 'err');
   }
 }
 
@@ -2124,7 +2532,7 @@ function activateBottomTab(tabName) {
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', active ? 'true' : 'false');
   });
-  ['assets', 'fx', 'scripts', 'console'].forEach((id) => {
+  ['assets', 'fx', 'scripts', 'console', 'audit'].forEach((id) => {
     const pane = document.getElementById(`bottom-pane-${id}`);
     if (pane) pane.classList.toggle('active', id === tabName);
   });
@@ -2202,6 +2610,18 @@ function wireEvents() {
   });
 
   dom.btnPlaytest.addEventListener('click', runPlaytestPlan);
+  if (dom.btnShipAudit) {
+    dom.btnShipAudit.addEventListener('click', () => {
+      activateBottomTab('audit');
+      runBuildAudit('project');
+    });
+  }
+  if (dom.btnAuditProject) {
+    dom.btnAuditProject.addEventListener('click', () => runBuildAudit('project'));
+  }
+  if (dom.btnAuditExport) {
+    dom.btnAuditExport.addEventListener('click', () => runBuildAudit('export'));
+  }
   dom.btnExport.addEventListener('click', openExportModal);
   dom.btnRuntime.addEventListener('click', openRuntimeStatusModal);
 

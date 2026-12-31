@@ -3,7 +3,7 @@
   "app_id": "rocko-game-studio",
   "name": "Rocko Game Studio",
   "description": "Co-driven 2D and 3D game workbench with portable Canvas exports and 1-click install/live run bridges for Raea, Godot 4, RaySynapse WebGPU, and JS engine packs.",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "tier": 2,
   "isolate_from_shared": true,
   "uses_rocko_components": [],
@@ -1879,6 +1879,49 @@
         "required": [
           "ok"
         ]
+      }
+    },
+    {
+      "name": "build_audit",
+      "description": "Audit a saved project or exported HTML5 folder off C: for missing assets, oversized textures/audio, CDN leaks, CSP, touch/keyboard input, and frame budgets with a 0-100 ship score.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "workspace.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": { "type": "string" },
+          "export_dir": { "type": "string" },
+          "max_texture_kb": { "type": "integer", "minimum": 32, "maximum": 16384 },
+          "max_audio_kb": { "type": "integer", "minimum": 32, "maximum": 32768 },
+          "max_entities_per_scene": { "type": "integer", "minimum": 10, "maximum": 2000 }
+        },
+        "additionalProperties": false,
+        "required": []
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": { "type": "boolean" },
+          "status": { "type": "integer" },
+          "error": { "type": "object", "additionalProperties": true, "properties": {} },
+          "project_id": { "type": "string" },
+          "revision": { "type": "integer" },
+          "export_dir": { "type": "string" },
+          "target_mode": { "type": "string" },
+          "score": { "type": "integer" },
+          "grade": { "type": "string" },
+          "ship_ready": { "type": "boolean" },
+          "summary": { "type": "string" },
+          "categories": { "type": "object", "additionalProperties": true, "properties": {} },
+          "metrics": { "type": "object", "additionalProperties": true, "properties": {} },
+          "checklist": { "type": "array" },
+          "findings": { "type": "array" }
+        },
+        "additionalProperties": false,
+        "required": ["ok"]
       }
     },
     {

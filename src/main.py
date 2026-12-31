@@ -35,7 +35,7 @@ engine = sys.modules[f"{_PACKAGE}.engine"]
 bridges = sys.modules[f"{_PACKAGE}.bridges"]
 exports = sys.modules[f"{_PACKAGE}.exports"]
 DB_PATH = storage.DB_PATH
-VERSION = "0.3.4"
+VERSION = "0.3.5"
 RESPONSE_BYTES = 36_000
 MANIFEST = json.loads((_SRC.parent / "rocko-app.json").read_text(encoding="utf-8"))
 SCHEMAS = {tool["name"]: tool["input_schema"] for tool in MANIFEST["tools"]}
@@ -314,6 +314,23 @@ def _handle(tool, arguments, context, session_action):
             arguments["target"],
             package_name=arguments.get("package_name"),
             which_fn=exports.shutil.which,
+        )
+    if tool == "build_audit":
+        has_pid = "project_id" in arguments and bool(str(arguments["project_id"]).strip())
+        has_export = "export_dir" in arguments and bool(str(arguments["export_dir"]).strip())
+        if not has_pid and not has_export:
+            raise storage.invalid("Provide project_id, export_dir, or both to run build_audit.")
+        proj = None
+        if has_pid:
+            pid = engine.identifier(arguments["project_id"], "Project ID")
+            with storage.database(_db_path(context)) as conn:
+                proj = storage.load_project(conn, pid)
+        return exports.audit_build(
+            project=proj,
+            export_dir=arguments["export_dir"] if has_export else None,
+            max_texture_kb=arguments.get("max_texture_kb", 1024),
+            max_audio_kb=arguments.get("max_audio_kb", 2048),
+            max_entities_per_scene=arguments.get("max_entities_per_scene", 120),
         )
     project_id = engine.identifier(arguments["project_id"], "Project ID")
     if tool == "game_session_state":

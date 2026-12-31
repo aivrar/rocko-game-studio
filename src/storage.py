@@ -190,6 +190,8 @@ def _normalize_portable_path_str(value):
         if mnt_match:
             letter = mnt_match.group(1).upper()
             rest = (mnt_match.group(2) or "").lstrip("/")
+            if ":" in rest:
+                raise invalid("Path contains an invalid drive specifier.")
             return f"{letter}:/{rest}" if rest else f"{letter}:/"
         drive_match = re.match(r"^([d-zD-Z]):(?:[/\\](.*))?$", value)
         if drive_match:
@@ -276,6 +278,13 @@ def contained_path(value, base=None, *, roots=None):
     return path
 
 
+def is_link(info):
+    # Windows junctions are directories with a reparse point, not S_IFLNK.
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
 def assert_no_symlinks(path):
     """Verify no existing component of path (or its ancestors) is a symlink."""
     for candidate in reversed((path, *path.parents)):
@@ -283,7 +292,7 @@ def assert_no_symlinks(path):
             info = os.lstat(candidate)
         except FileNotFoundError:
             continue
-        if stat.S_ISLNK(info.st_mode):
+        if is_link(info):
             raise invalid("Symlinks are not permitted in runtime paths.")
 
 
@@ -383,9 +392,12 @@ def directory(path, *, create=False, mode=0o700):
         except FileNotFoundError:
             if not create:
                 raise
-            os.mkdir(current, mode=mode)
+            try:
+                os.mkdir(current, mode=mode)
+            except FileExistsError:
+                pass
             info = os.lstat(current)
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        if is_link(info) or not stat.S_ISDIR(info.st_mode):
             raise invalid("Directory path contains a link or non-directory component.")
     yield current
 
@@ -406,7 +418,7 @@ def read_regular(parent, name, maximum):
     target = Path(parent) / name
     assert_no_symlinks(target)
     info = os.lstat(target)
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+    if is_link(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise invalid("Assets and output files must be regular files without links.")
     if info.st_size > maximum:
         raise StudioError(413, "size_limit", "File exceeds its size budget.")
@@ -461,7 +473,7 @@ def database(path, *, write=False):
                     yield None
                     return
             else:
-                if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                if is_link(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise invalid("SQLite storage must use regular files without links.")
         if isinstance(parent, int):
             if write:
