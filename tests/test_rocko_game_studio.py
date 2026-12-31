@@ -126,7 +126,7 @@ class GameStudioTests(unittest.TestCase):
         self.assertLess((ROOT / "rocko-app.json").stat().st_size, 65536)
         manifest = APP.MANIFEST
         self.assertEqual(manifest["app_id"], "rocko-game-studio")
-        self.assertEqual(manifest["version"], "0.3.5")
+        self.assertEqual(manifest["version"], "0.3.6")
         self.assertLess((ROOT / "rocko-app.json").stat().st_size, 65_536)
         tools = {entry["name"]: entry for entry in manifest["tools"]}
         self.assertEqual(len(tools), 18)
@@ -239,7 +239,7 @@ class GameStudioTests(unittest.TestCase):
         self.assertTrue(unlocked["ok"])
         status = self.call("runtime_status")
         self.assertTrue(status["ok"])
-        self.assertEqual(status["version"], "0.3.5")
+        self.assertEqual(status["version"], "0.3.6")
         self.assertEqual(status["shared_runtimes_dir"], str(self.shared_dir))
         self.assertIn("packs", status)
 
@@ -1513,6 +1513,61 @@ exit 1
                 txt = ui_file.read_text(encoding="utf-8")
                 for bad in ("innerHTML", "eval(", "new Function", "fetch(", "http://", "https://"):
                     self.assertNotIn(bad, txt, f"{ui_file.name} must not contain {bad}")
+
+    def test_wave10_build_audit_js_asset_bases_comment_stripper_and_innerhtml_writes(self):
+        bundle = self.data_dir / "nested_bundle"
+        (bundle / "js").mkdir(parents=True)
+        (bundle / "assets").mkdir(parents=True)
+        (bundle / "assets" / "hero.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+        (bundle / "js" / "helper.js").write_text("export function go(n) { return n; }\n", encoding="utf-8")
+        (bundle / "js" / "local_icon.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+        (bundle / "index.html").write_text(
+            '<!doctype html><html><head>'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'; style-src \'self\'; img-src \'self\'">'
+            '</head><body><canvas tabindex="0"></canvas><script type="module" src="js/main.js"></script></body></html>',
+            encoding="utf-8",
+        )
+        # 1) Nested JS file importing ./helper.js (relative to js/), loading assets/hero.png and ./assets/hero.png
+        #    (relative to export_path), plus new URL('./local_icon.png', import.meta.url) (relative to js/),
+        #    trailing // docs URL comment (NOT a CDN leak), and innerHTML READ (NOT an assignment)!
+        (bundle / "js" / "main.js").write_text(
+            "import { go } from './helper.js';\n"
+            "const heroA = 'assets/hero.png';\n"
+            "const heroB = './assets/hero.png';\n"
+            "const localUrl = new URL('./local_icon.png', import.meta.url);\n"
+            "go(1); // docs https://example.com/api-reference\n"
+            "const tpl = `ok ${go(2) /* see https://example.com/notes */}`;\n"
+            "const snapshot = document.body.innerHTML;\n"
+            "const same = document.body.innerHTML === '';\n"
+            "addEventListener('keydown', () => go(1));\n"
+            "addEventListener('pointerdown', () => go(2));\n",
+            encoding="utf-8",
+        )
+        clean = self.call("build_audit", {"export_dir": str(bundle)}, read_only=True)
+        self.assertTrue(clean["ok"], clean)
+        self.assertEqual(clean["findings"], [], f"Expected zero findings, got: {clean['findings']}")
+        self.assertTrue(clean["ship_ready"])
+        self.assertEqual(clean["metrics"]["missing_ref_count"], 0)
+        self.assertEqual(clean["metrics"]["external_url_count"], 0)
+
+        # 2) Missing ES import ./missing_mod.js (even if export_path/missing_mod.js exists!) MUST still fail,
+        #    and real innerHTML/outerHTML writes (= and +=) + real quoted URLs MUST still be flagged!
+        (bundle / "missing_mod.js").write_text("export const x = 1;\n", encoding="utf-8")
+        (bundle / "js" / "bad.js").write_text(
+            "import './missing_mod.js';\n"
+            "const leak = 'https://cdn.example.com/app.js';\n"
+            "el.innerHTML += '<b>x</b>';\n"
+            "el.outerHTML = '<div>y</div>';\n",
+            encoding="utf-8",
+        )
+        bad = self.call("build_audit", {"export_dir": str(bundle)}, read_only=True)
+        self.assertTrue(bad["ok"], bad)
+        bad_ids = {f["id"] for f in bad["findings"]}
+        self.assertIn("missing_js_asset", bad_ids)
+        self.assertIn("cdn_leak_js", bad_ids)
+        self.assertIn("innerhtml_in_js", bad_ids)
+        self.assertFalse(bad["ship_ready"])
 
 
 if __name__ == "__main__":

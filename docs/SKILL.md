@@ -1,6 +1,6 @@
 # Co-driving Rocko Game Studio
 
-Use this guide when an orchestrator or worker is asked to inspect, modify, audit, install optional runtimes, or run live exports through Rocko Game Studio `v0.3.5`. The tool schemas in `rocko-app.json` define the exact accepted fields.
+Use this guide when an orchestrator or worker is asked to inspect, modify, audit, install optional runtimes, or run live exports through Rocko Game Studio `v0.3.6`. The tool schemas in `rocko-app.json` define the exact accepted fields.
 
 ## Start with a read
 

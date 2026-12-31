@@ -527,7 +527,7 @@ _DATA_URI_MEDIA_RE = re.compile(
     re.IGNORECASE,
 )
 _UNSAFE_EVAL_RE = re.compile(r"""\beval\s*\(|\bnew\s+Function\b|\bdocument\.write\s*\(""")
-_UNSAFE_HTML_RE = re.compile(r"""\.(?:innerHTML|outerHTML)\b""")
+_UNSAFE_HTML_RE = re.compile(r"""\.(?:innerHTML|outerHTML)\s*\+?=(?!=)""")
 _NETWORK_JS_RE = re.compile(r"""\bfetch\s*\(|\bnew\s+XMLHttpRequest\b""")
 _KEYBOARD_RE = re.compile(r"\b(?:on)?key(?:down|up)\b", re.I)
 _TOUCH_RE = re.compile(r"\b(?:on)?(?:touch(?:start|move|end)|pointer(?:down|move|up))\b", re.I)
@@ -581,9 +581,175 @@ class _AuditHTML(HTMLParser):
             self.styles.append(data)
 
 
+_JS_REGEX_PREFIX_KW = frozenset({
+    "return", "case", "throw", "in", "of", "typeof", "void",
+    "delete", "else", "do", "yield", "await", "new",
+})
+
+
 def _script_code(text):
-    # Preserve quoted URLs while ignoring standalone documentation and license comments.
-    return re.sub(r"(?m)^[ \t]*//[^\n]*|/\*[\s\S]*?\*/", " ", text)
+    """Strip JS // and /* */ comments while preserving quoted/template strings and regex literals."""
+    out = []
+    i = 0
+    n = len(text)
+    tpl_braces = []
+    prev_sig = ""
+    prev_word = ""
+
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+
+        if ch == "/" and nxt == "/":
+            out.append(" ")
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+
+        if ch == "/" and nxt == "*":
+            out.append(" ")
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                if text[i] == "\n":
+                    out.append("\n")
+                i += 1
+            i = i + 2 if i + 1 < n else n
+            continue
+
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = text[i]
+                out.append(c)
+                i += 1
+                if c == "\\" and i < n:
+                    out.append(text[i])
+                    i += 1
+                elif c == quote or c == "\n":
+                    break
+            prev_sig = quote
+            prev_word = ""
+            continue
+
+        if ch == "`":
+            out.append(ch)
+            i += 1
+            entered_expr = False
+            while i < n:
+                c = text[i]
+                if c == "\\" and i + 1 < n:
+                    out.append(text[i : i + 2])
+                    i += 2
+                elif c == "`":
+                    out.append(c)
+                    i += 1
+                    break
+                elif c == "$" and i + 1 < n and text[i + 1] == "{":
+                    out.append("${")
+                    i += 2
+                    tpl_braces.append(0)
+                    prev_sig = "{"
+                    prev_word = ""
+                    entered_expr = True
+                    break
+                else:
+                    out.append(c)
+                    i += 1
+            if not entered_expr:
+                prev_sig = "`"
+                prev_word = ""
+            continue
+
+        if ch == "}" and tpl_braces:
+            if tpl_braces[-1] == 0:
+                tpl_braces.pop()
+                out.append(ch)
+                i += 1
+                entered_expr = False
+                while i < n:
+                    c = text[i]
+                    if c == "\\" and i + 1 < n:
+                        out.append(text[i : i + 2])
+                        i += 2
+                    elif c == "`":
+                        out.append(c)
+                        i += 1
+                        break
+                    elif c == "$" and i + 1 < n and text[i + 1] == "{":
+                        out.append("${")
+                        i += 2
+                        tpl_braces.append(0)
+                        prev_sig = "{"
+                        prev_word = ""
+                        entered_expr = True
+                        break
+                    else:
+                        out.append(c)
+                        i += 1
+                if not entered_expr:
+                    prev_sig = "`"
+                    prev_word = ""
+                continue
+            tpl_braces[-1] -= 1
+            out.append(ch)
+            i += 1
+            prev_sig = "}"
+            prev_word = ""
+            continue
+
+        if ch == "{" and tpl_braces:
+            tpl_braces[-1] += 1
+            out.append(ch)
+            i += 1
+            prev_sig = "{"
+            prev_word = ""
+            continue
+
+        if ch == "/" and (
+            prev_sig in ("", "(", "[", "{", ",", ";", ":", "=", "!", "?", "&", "|", "^", "~", "+", "-", "*", "%", "<", ">")
+            or prev_word in _JS_REGEX_PREFIX_KW
+        ):
+            out.append(ch)
+            i += 1
+            in_class = False
+            while i < n:
+                c = text[i]
+                out.append(c)
+                i += 1
+                if c == "\\" and i < n:
+                    out.append(text[i])
+                    i += 1
+                elif c == "[":
+                    in_class = True
+                elif c == "]":
+                    in_class = False
+                elif (c == "/" and not in_class) or c == "\n":
+                    break
+            prev_sig = "/"
+            prev_word = ""
+            continue
+
+        if ch.isalpha() or ch in ("_", "$"):
+            start = i
+            i += 1
+            while i < n and (text[i].isalnum() or text[i] in ("_", "$")):
+                i += 1
+            word = text[start:i]
+            out.append(word)
+            prev_word = word
+            prev_sig = word[-1]
+            continue
+
+        out.append(ch)
+        if not ch.isspace():
+            prev_sig = ch
+            prev_word = ""
+        i += 1
+
+    return "".join(out)
 
 
 def _is_ignored_ref(ref):
@@ -1362,11 +1528,28 @@ def audit_build(
                                 "Vendor external scripts/data locally instead of fetching from remote hosts.",
                             )
                             break
-                    refs = {m.group(1) for pattern in (_JS_IMPORT_RE, _JS_REL_ASSET_RE) for m in pattern.finditer(js)}
-                    for ref in sorted(refs):
+                    import_refs = {m.group(1) for m in _JS_IMPORT_RE.finditer(js)}
+                    asset_refs = {m.group(1) for m in _JS_REL_ASSET_RE.finditer(js)} - import_refs
+                    for ref in sorted(import_refs):
                         if _is_ignored_ref(ref):
                             continue
                         resolved = _audit_file(export_path, fpath.parent, ref)
+                        if resolved is None:
+                            metrics["missing_ref_count"] += 1
+                            add_finding(
+                                "assets", "critical", "missing_js_asset",
+                                "Missing relative import or asset in JS",
+                                f"'{rel}' references missing relative path '{ref}'.",
+                                f"{rel} -> {ref}",
+                                "Ensure the imported module or asset file is included in the export directory.",
+                            )
+                    asset_base = fpath.parent if is_html else export_path
+                    for ref in sorted(asset_refs):
+                        if _is_ignored_ref(ref):
+                            continue
+                        resolved = _audit_file(export_path, asset_base, ref)
+                        if resolved is None and not is_html and ref.startswith(("./", "../")):
+                            resolved = _audit_file(export_path, fpath.parent, ref)
                         if resolved is None:
                             metrics["missing_ref_count"] += 1
                             add_finding(

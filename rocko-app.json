@@ -3,7 +3,7 @@
   "app_id": "rocko-game-studio",
   "name": "Rocko Game Studio",
   "description": "Co-driven 2D and 3D game workbench with portable Canvas exports and 1-click install/live run bridges for Raea, Godot 4, RaySynapse WebGPU, and JS engine packs.",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "tier": 2,
   "isolate_from_shared": true,
   "uses_rocko_components": [],
