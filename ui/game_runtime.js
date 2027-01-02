@@ -3,7 +3,7 @@
  * Includes:
  * - 244 deterministic PixelFX-style procedural particle presets
  * - jsfxr-style Web Audio retro SFX + Tone.js-inspired Web Audio synth loop
- * - Rigby2D-inspired articulated 2D character rig evaluator & renderer
+ * - Native articulated 2D character rig evaluator & renderer
  * - 2D Engine Mode (Platformer, Top-Down Arena, Physics Sandbox)
  * - 3D Engine Mode (Perspective Canvas 3D renderer, orbit/zoom, gizmo, shadows)
  * - Self-contained zero-CDN HTML5 single-file exporter
@@ -490,7 +490,7 @@ export const TEMPLATE_CATALOG = [
     genre: 'platformer',
     title: '2D Platformer',
     badge: 'phaser_2d',
-    description: 'Side-scrolling arcade run & jump with Rigby2D hero, coins, bounce pad, moving platform, and goal portal.',
+    description: 'Side-scrolling arcade run & jump with articulated 2D rig hero, coins, bounce pad, moving platform, and goal portal.',
   },
   {
     key: 'topdown_arena',
@@ -520,13 +520,13 @@ export const TEMPLATE_CATALOG = [
     description: 'Rapier-style rigidbody playground with bouncy orbs, stacked crates, and click shockwave impulses.',
   },
   {
-    key: 'raysynapse_3d',
-    backend_template: 'raysynapse_3d',
+    key: 'rocko_3d',
+    backend_template: 'rocko_3d',
     engine_mode: '3d',
     genre: 'explorer_3d',
-    title: 'RaySynapse 3D (WebGPU)',
-    badge: 'raysynapse_3d',
-    description: 'Photometric WebGPU 3D starter ready for 1-click RaySynapse WASM export with cascaded shadows and studio lighting.',
+    title: 'Rocko 3D (WebGL2 PBR)',
+    badge: 'rocko_3d',
+    description: 'Built-in native MIT WebGL2 Cook-Torrance PBR 3D starter with offline serve.py and Canvas2D fallback.',
   },
   {
     key: 'godot_bridge',
@@ -667,21 +667,21 @@ export function createStarterProject(templateKey = 'platformer_2d', customName =
         },
       ],
       assets: [
-        { id: 'ast_1', name: 'pilot_rig.rigby2d.json', kind: 'sprite', source_path: 'procedural://rigby2d/humanoid' },
+        { id: 'ast_1', name: 'pilot_rig.json', kind: 'sprite', source_path: 'procedural://rig2d/humanoid' },
         { id: 'ast_2', name: 'laser_burst.wav', kind: 'wav_audio', source_path: 'procedural://jsfxr/laser' },
       ],
     };
   }
 
-  if (meta.key === 'explorer_3d' || meta.key === 'godot_bridge' || meta.key === 'raysynapse_3d') {
+  if (meta.key === 'explorer_3d' || meta.key === 'godot_bridge' || meta.key === 'rocko_3d') {
     return {
       project_id: `local_${meta.key}`,
       name:
         customName ||
         (meta.key === 'godot_bridge'
           ? 'Godot Bridge World'
-          : meta.key === 'raysynapse_3d'
-            ? 'RaySynapse WebGPU Showcase'
+          : meta.key === 'rocko_3d'
+            ? 'Rocko 3D PBR Showcase'
             : 'Neon Canyon Circuit'),
       template: meta.backend_template,
       engine_mode: '3d',
@@ -1343,7 +1343,7 @@ export function createStarterProject(templateKey = 'platformer_2d', customName =
       },
     ],
     assets: [
-      { id: 'ast_hero', name: 'runner_rig.rigby2d.json', kind: 'sprite', source_path: 'procedural://rigby2d/humanoid' },
+      { id: 'ast_hero', name: 'runner_rig.json', kind: 'sprite', source_path: 'procedural://rig2d/humanoid' },
       { id: 'ast_jump', name: 'jump_retro.wav', kind: 'wav_audio', source_path: 'procedural://jsfxr/jump' },
       { id: 'ast_theme', name: 'neon_rooftops.mid', kind: 'midi_track', source_path: '/mnt/e/RockoDAW/neon_rooftops.mid' },
     ],
@@ -1351,7 +1351,7 @@ export function createStarterProject(templateKey = 'platformer_2d', customName =
 }
 
 // ---------------------------------------------------------------------------
-// Rigby2D-Inspired Articulated 2D Rig Renderer
+// Articulated 2D Rig Renderer
 // ---------------------------------------------------------------------------
 function drawRig2D(ctx, ent, time, showBones) {
   const preset = ent.rig?.preset || 'none';

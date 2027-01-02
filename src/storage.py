@@ -7,12 +7,32 @@ import os
 import re
 import sqlite3
 import stat
+import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 APP_ID = "rocko-game-studio"
 DB_PATH = APP_ROOT / "data" / "game_studio.sqlite3"
+APP_STATE_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS app_state ("
+    "id INTEGER PRIMARY KEY CHECK (id = 1), "
+    "state_json TEXT NOT NULL DEFAULT '{}', "
+    "state_revision INTEGER NOT NULL DEFAULT 0, "
+    "updated_at_ns INTEGER NOT NULL DEFAULT 0)"
+)
+HOST_APP_STATE_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS app_state ("
+    "id INTEGER PRIMARY KEY CHECK (id = 1), "
+    "state_json TEXT NOT NULL DEFAULT '{}', "
+    "state_revision INTEGER NOT NULL DEFAULT 1, "
+    "updated_at_ns INTEGER NOT NULL DEFAULT 0, "
+    "last_actor_kind TEXT NOT NULL DEFAULT '', "
+    "last_actor_id TEXT NOT NULL DEFAULT '', "
+    "last_actor_label TEXT NOT NULL DEFAULT '', "
+    "last_tool TEXT NOT NULL DEFAULT '')"
+)
+FADV_THRESHOLD_BYTES = 4 << 20
 PROJECT_BYTES = 27_000
 ASSET_BYTES = 4 * 1024 * 1024
 BUNDLE_ASSET_BYTES = 12 * 1024 * 1024
@@ -52,6 +72,34 @@ def json_text(value):
 
 def digest(content):
     return hashlib.sha256(content).hexdigest()
+
+
+def evict_page_cache(fd_or_path, size_bytes=None):
+    """Best-effort Linux/WSL2 page-cache eviction for large files (>= 4 MiB)."""
+    fadvise = getattr(os, "posix_fadvise", None)
+    dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
+    if fadvise is None or dontneed is None:
+        return False
+    if size_bytes is not None and size_bytes < FADV_THRESHOLD_BYTES:
+        return False
+    try:
+        if isinstance(fd_or_path, int):
+            if size_bytes is None and os.fstat(fd_or_path).st_size < FADV_THRESHOLD_BYTES:
+                return False
+            fadvise(fd_or_path, 0, 0, dontneed)
+            return True
+        path = Path(fd_or_path)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags)
+        try:
+            if size_bytes is None and os.fstat(fd).st_size < FADV_THRESHOLD_BYTES:
+                return False
+            fadvise(fd, 0, 0, dontneed)
+            return True
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return False
 
 
 def is_c_drive_path(value):
@@ -503,6 +551,7 @@ def database(path, *, write=False):
                     "(id TEXT PRIMARY KEY, document TEXT NOT NULL, session TEXT NOT NULL)"
                 )
                 conn.execute("BEGIN IMMEDIATE")
+                ensure_app_state(conn)
             else:
                 conn.execute("PRAGMA query_only=ON")
                 conn.execute("BEGIN")
@@ -562,6 +611,186 @@ def insert_project(conn, project):
 def load_session(conn, project_id):
     row = conn.execute("SELECT session FROM projects WHERE id=?", (project_id,)).fetchone()
     return json.loads(row[0])
+
+
+def ensure_app_state(conn):
+    conn.execute(APP_STATE_SCHEMA)
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(app_state)").fetchall()}
+    if "state_revision" not in cols:
+        conn.execute("ALTER TABLE app_state ADD COLUMN state_revision INTEGER NOT NULL DEFAULT 0")
+    conn.execute(
+        "INSERT OR IGNORE INTO app_state (id, state_json, state_revision, updated_at_ns) VALUES (1, '{}', 0, ?)",
+        (time.time_ns(),),
+    )
+
+
+def get_state_revision(conn):
+    if conn is None:
+        return 0
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='app_state'"
+    ).fetchone()
+    if row is None:
+        return 0
+    rev_row = conn.execute("SELECT state_revision FROM app_state WHERE id=1").fetchone()
+    return int(rev_row[0]) if rev_row else 0
+
+
+def bump_state_revision(conn):
+    ensure_app_state(conn)
+    conn.execute(
+        "UPDATE app_state SET state_revision = state_revision + 1, updated_at_ns = ? WHERE id = 1",
+        (time.time_ns(),),
+    )
+    row = conn.execute("SELECT state_revision FROM app_state WHERE id=1").fetchone()
+    return int(row[0]) if row else 1
+
+
+def host_db_path(context=None, fallback_data_dir=None):
+    """Resolve the Agent Rocko host database path (data/app.sqlite3) that the host polls."""
+    ctx = context if isinstance(context, dict) else {}
+    configured = ctx.get("db_path")
+    if isinstance(configured, str) and configured.strip():
+        return contained_path(configured)
+    if fallback_data_dir is not None:
+        return Path(fallback_data_dir) / "app.sqlite3"
+    return database_path(ctx).parent / "app.sqlite3"
+
+
+def get_host_state_revision(context=None, fallback_data_dir=None):
+    db_file = host_db_path(context, fallback_data_dir=fallback_data_dir)
+    with ExitStack() as stack:
+        try:
+            parent = stack.enter_context(directory(db_file.parent, create=False))
+        except FileNotFoundError:
+            return 0
+        try:
+            info = (
+                os.stat(db_file.name, dir_fd=parent, follow_symlinks=False)
+                if isinstance(parent, int)
+                else os.lstat(Path(parent) / db_file.name)
+            )
+        except FileNotFoundError:
+            return 0
+        if is_link(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise invalid("Host SQLite storage must use regular files without links.")
+        uri = (
+            Path(f"/proc/self/fd/{parent}/{db_file.name}").as_uri()
+            if isinstance(parent, int)
+            else (Path(parent) / db_file.name).as_uri()
+        )
+        suffix = "&nofollow=1" if isinstance(parent, int) else ""
+        conn = sqlite3.connect(f"{uri}?mode=ro{suffix}", uri=True, timeout=30)
+        try:
+            conn.execute("PRAGMA busy_timeout=30000")
+            conn.execute("PRAGMA query_only=ON")
+            return get_state_revision(conn)
+        finally:
+            conn.close()
+
+
+def bump_host_state_revision(context=None, *, fallback_data_dir=None, tool="", actor=""):
+    """Increment app_state.state_revision on the host-polled data/app.sqlite3 without clobbering host columns."""
+    db_file = host_db_path(context, fallback_data_dir=fallback_data_dir)
+    now_ns = time.time_ns()
+    with ExitStack() as stack:
+        parent = stack.enter_context(directory(db_file.parent, create=True))
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            try:
+                info = (
+                    os.stat(db_file.name + suffix, dir_fd=parent, follow_symlinks=False)
+                    if isinstance(parent, int)
+                    else os.lstat(Path(parent) / (db_file.name + suffix))
+                )
+            except FileNotFoundError:
+                continue
+            if is_link(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise invalid("Host SQLite storage must use regular files without links.")
+        if isinstance(parent, int):
+            fd = os.open(
+                db_file.name,
+                os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                0o600,
+                dir_fd=parent,
+            )
+            os.close(fd)
+            uri = Path(f"/proc/self/fd/{parent}/{db_file.name}").as_uri()
+            conn = sqlite3.connect(f"{uri}?mode=rw&nofollow=1", uri=True, timeout=30)
+        else:
+            target = Path(parent) / db_file.name
+            if not target.exists():
+                fd = os.open(target, os.O_WRONLY | os.O_CREAT, 0o600)
+                os.close(fd)
+            conn = sqlite3.connect(f"{target.as_uri()}?mode=rw", uri=True, timeout=30)
+        try:
+            conn.execute("PRAGMA busy_timeout=30000")
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("BEGIN IMMEDIATE")
+            has_table = conn.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='app_state'"
+            ).fetchone()
+            if has_table is None:
+                conn.execute(HOST_APP_STATE_SCHEMA)
+                conn.execute(
+                    "INSERT INTO app_state (id, state_json, state_revision, updated_at_ns, "
+                    "last_actor_kind, last_actor_id, last_actor_label, last_tool) "
+                    "VALUES (1, '{}', 1, ?, '', '', ?, ?)",
+                    (now_ns, str(actor)[:80], str(tool)[:80]),
+                )
+                rev = 1
+            else:
+                cols = {row[1] for row in conn.execute("PRAGMA table_info(app_state)").fetchall()}
+                if "state_revision" not in cols:
+                    conn.execute("ALTER TABLE app_state ADD COLUMN state_revision INTEGER NOT NULL DEFAULT 1")
+                    cols.add("state_revision")
+                row = conn.execute("SELECT state_revision FROM app_state WHERE id=1").fetchone()
+                if row is None:
+                    insert_cols = ["id", "state_revision"]
+                    insert_vals = [1, 1]
+                    if "state_json" in cols:
+                        insert_cols.append("state_json")
+                        insert_vals.append("{}")
+                    if "updated_at_ns" in cols:
+                        insert_cols.append("updated_at_ns")
+                        insert_vals.append(now_ns)
+                    if "last_actor_label" in cols:
+                        insert_cols.append("last_actor_label")
+                        insert_vals.append(str(actor)[:80])
+                    if "last_tool" in cols:
+                        insert_cols.append("last_tool")
+                        insert_vals.append(str(tool)[:80])
+                    placeholders = ", ".join("?" for _ in insert_cols)
+                    conn.execute(
+                        f"INSERT INTO app_state ({', '.join(insert_cols)}) VALUES ({placeholders})",
+                        insert_vals,
+                    )
+                    rev = 1
+                else:
+                    set_clauses = ["state_revision = state_revision + 1"]
+                    params = []
+                    if "updated_at_ns" in cols:
+                        set_clauses.append("updated_at_ns = ?")
+                        params.append(now_ns)
+                    if "last_actor_label" in cols and actor:
+                        set_clauses.append("last_actor_label = ?")
+                        params.append(str(actor)[:80])
+                    if "last_tool" in cols and tool:
+                        set_clauses.append("last_tool = ?")
+                        params.append(str(tool)[:80])
+                    conn.execute(
+                        f"UPDATE app_state SET {', '.join(set_clauses)} WHERE id = 1",
+                        params,
+                    )
+                    rev = int(conn.execute("SELECT state_revision FROM app_state WHERE id=1").fetchone()[0])
+            conn.commit()
+            return rev
+        finally:
+            conn.close()
+
+
+def bump_db_state_revision(db_path):
+    with database(db_path, write=True) as conn:
+        return bump_state_revision(conn)
 
 
 def save_session(conn, project_id, session):

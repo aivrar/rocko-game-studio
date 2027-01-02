@@ -35,7 +35,7 @@ engine = sys.modules[f"{_PACKAGE}.engine"]
 bridges = sys.modules[f"{_PACKAGE}.bridges"]
 exports = sys.modules[f"{_PACKAGE}.exports"]
 DB_PATH = storage.DB_PATH
-VERSION = "0.3.6"
+VERSION = "0.4.0"
 RESPONSE_BYTES = 36_000
 MANIFEST = json.loads((_SRC.parent / "rocko-app.json").read_text(encoding="utf-8"))
 SCHEMAS = {tool["name"]: tool["input_schema"] for tool in MANIFEST["tools"]}
@@ -114,10 +114,32 @@ def _project_list(arguments, context):
         raise storage.invalid("Use offset 0–1000000 and limit 1–50.")
     with storage.database(_db_path(context)) as conn:
         projects, more = storage.list_projects(conn, offset, limit)
+    for item in projects:
+        tpl = item.get("template")
+        if tpl in engine.LEGACY_TEMPLATE_ALIASES:
+            item["template"] = engine.LEGACY_TEMPLATE_ALIASES[tpl]
     result = {"projects": projects, "templates": engine.TEMPLATES}
     if more:
         result["next_offset"] = offset + limit
     return result
+
+
+def _is_ui_actor(context, arguments=None):
+    args = arguments if isinstance(arguments, dict) else {}
+    actor = str(context.get("actor") or args.get("actor") or "").strip().lower()
+    return actor in {"human", "ui", "user", "canvas", "canvas_ui", "web_ui"}
+
+
+def _bump_host(context, tool, arguments=None):
+    try:
+        storage.bump_host_state_revision(
+            context,
+            fallback_data_dir=_data_dir(context),
+            tool=tool,
+            actor=str(context.get("actor") or (arguments or {}).get("actor") or ""),
+        )
+    except (sqlite3.Error, OSError, storage.StudioError) as err:
+        print(f"rocko-game-studio: host state_revision bump skipped ({tool}): {err}", file=sys.stderr)
 
 
 def _project_create(arguments, context):
@@ -139,6 +161,8 @@ def _project_create(arguments, context):
     project = engine.new_project(project_id, name, template, root, mode)
     with storage.database(_db_path(context), write=True) as conn:
         storage.insert_project(conn, project)
+        storage.bump_state_revision(conn)
+    _bump_host(context, "project_create", arguments)
     return _project_result(project)
 
 
@@ -196,6 +220,8 @@ def _mutate_project(tool, arguments, context, project_id):
         project["revision"] += 1
         result = _response({"ok": True, **_project_result(project, **details)})
         storage.save_project(conn, project)
+        storage.bump_state_revision(conn)
+    _bump_host(context, tool, arguments)
     return result
 
 
@@ -241,7 +267,11 @@ def _session(tool_args, context, project_id, action):
             session["playtest_log"] = [*session["playtest_log"][-19:], {"actor": actor, "entry": entry}]
         session["revision"] += 1
         storage.save_session(conn, project_id, session)
-        return {"project_id": project_id, "revision": project["revision"], "session": session}
+        if not _is_ui_actor(context, tool_args):
+            storage.bump_state_revision(conn)
+    if not _is_ui_actor(context, tool_args):
+        _bump_host(context, "game_session_state", tool_args)
+    return {"project_id": project_id, "revision": project["revision"], "session": session}
 
 
 def _preflight(project):
@@ -300,7 +330,7 @@ def _handle(tool, arguments, context, session_action):
             data_dir=_data_dir(context),
         )
     if tool == "bridge_install":
-        return bridges.install_bridge(
+        res = bridges.install_bridge(
             _data_dir(context),
             arguments["target"],
             package_name=arguments.get("package_name"),
@@ -308,13 +338,19 @@ def _handle(tool, arguments, context, session_action):
             force=arguments.get("force", False),
             which_fn=exports.shutil.which,
         )
+        storage.bump_db_state_revision(_db_path(context))
+        _bump_host(context, tool, arguments)
+        return res
     if tool == "bridge_remove":
-        return bridges.remove_bridge(
+        res = bridges.remove_bridge(
             _data_dir(context),
             arguments["target"],
             package_name=arguments.get("package_name"),
             which_fn=exports.shutil.which,
         )
+        storage.bump_db_state_revision(_db_path(context))
+        _bump_host(context, tool, arguments)
+        return res
     if tool == "build_audit":
         has_pid = "project_id" in arguments and bool(str(arguments["project_id"]).strip())
         has_export = "export_dir" in arguments and bool(str(arguments["export_dir"]).strip())
@@ -340,7 +376,7 @@ def _handle(tool, arguments, context, session_action):
             raise storage.invalid("expected_revision is required.")
         return _mutate_project(tool, arguments, context, project_id)
     with storage.database(_db_path(context)) as conn:
-        project = storage.load_project(conn, project_id)
+        project = engine.migrate_project_copy(storage.load_project(conn, project_id))
     if tool == "project_get":
         return _project_result(project)
     if "expected_revision" in arguments:
@@ -361,7 +397,7 @@ def _handle(tool, arguments, context, session_action):
         )
         return {"project_id": project_id, "revision": project["revision"], "plan": plan}
     if tool == "bridge_run":
-        return bridges.run_bridge(
+        res = bridges.run_bridge(
             _data_dir(context),
             project,
             arguments["target"],
@@ -373,10 +409,16 @@ def _handle(tool, arguments, context, session_action):
             run_check=arguments.get("run_check", False),
             which_fn=exports.shutil.which,
         )
+        storage.bump_db_state_revision(_db_path(context))
+        _bump_host(context, tool, arguments)
+        return res
     output = storage.contained_path(arguments["output_dir"])
     if storage.is_forbidden_export_root(output) or (project.get("root") and Path(project["root"]).is_relative_to(output)):
         raise storage.invalid("Choose a dedicated export directory.")
-    return {"project_id": project_id, **exports.export_project(project, output)}
+    exported = exports.export_project(project, output)
+    storage.bump_db_state_revision(_db_path(context))
+    _bump_host(context, "export_html5", arguments)
+    return {"project_id": project_id, **exported}
 
 
 def invoke(tool: str, arguments: dict, context: dict | None = None) -> dict:

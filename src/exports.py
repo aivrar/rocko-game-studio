@@ -15,14 +15,13 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from .bridges import (
-    RAEA_LICENSE,
-    RAEA_REPO as RAEA_SOURCE,
-    RAYSYNAPSE_LICENSE,
-    RAYSYNAPSE_REPO as RAYSYNAPSE_SOURCE,
-    _resolve_raea_binary,
-    _resolve_raysynapse_sdk,
+    LEGACY_TARGET_ALIASES,
+    ROCKO_3D_LICENSE,
+    ROCKO_TRAILER_LICENSE,
+    _resolve_ffmpeg_binary,
+    build_trailer_storyboard,
     generate_godot_files,
-    generate_raysynapse_files,
+    generate_rocko_3d_files,
     probe_bridges_and_packs,
 )
 from .engine import LICENSE_MARKERS, inspect_project, script_issue, xyz
@@ -47,13 +46,12 @@ COMMANDS = {
     "material_maker": ("material-maker", "material_maker"),
     "unity_mcp": ("unity-mcp", "unity_mcp"),
     "unreal_mcp": ("unreal-enginewire-mcp", "unreal-mcp", "enginewire"),
-    "raea": ("raea",),
 }
 PACKAGES = {
-    "three": ("three",), "playcanvas": ("playcanvas",), "phaser": ("phaser",),
+    "three": ("three",),
+    "playcanvas": ("playcanvas",),
+    "phaser": ("phaser",),
     "rapier": ("@dimforge/rapier3d-compat", "@dimforge/rapier2d-compat", "@dimforge/rapier3d", "rapier"),
-    "rigby2d": ("rigby2d",),
-    "gelatin": ("gelatin",),
 }
 
 
@@ -62,63 +60,104 @@ def bridge_status(root, data_dir=None):
     return probe_bridges_and_packs(effective_data_dir, root, which_fn=shutil.which)
 
 
+def _summarize_plan_files(files_map):
+    """Return bounded file metadata (sizes + SHA-256 digests) instead of large source blobs."""
+    summary = {}
+    for name, content in sorted(files_map.items()):
+        encoded = content.encode("utf-8") if isinstance(content, str) else content
+        summary[name] = {
+            "path": name,
+            "size_bytes": len(encoded),
+            "sha256": digest(encoded),
+        }
+    return summary
+
+
+def _summarize_plan_scenes(project, limit=20):
+    summaries = []
+    for scene in project["scenes"][:10]:
+        entities = scene.get("entities", [])
+        summaries.append({
+            "id": scene["id"],
+            "entity_count": len(entities),
+            "truncated": len(entities) > limit,
+            "entities": [
+                {"id": entity["id"], "position": xyz(entity.get("position", [0, 0]))}
+                for entity in entities[:limit]
+            ],
+        })
+    return summaries
+
+
 def bridge_plan(project, target, output_dir, data_dir=None):
-    if target not in {"godot", "unity", "unreal", "unity_mcp", "unreal_mcp", "raea", "raysynapse"}:
-        raise StudioError(400, "invalid_argument", "Choose Godot, Unity, Unreal, Raea, or RaySynapse.")
-    engine = target.removesuffix("_mcp")
-    plan = {"target": target, "engine": engine, "project_id": project["project_id"], "revision": project["revision"],
-            "output_dir": str(output_dir) if output_dir else None, "files": {}, "steps": []}
+    valid_targets = {
+        "godot", "unity", "unreal", "unity_mcp", "unreal_mcp",
+        "rocko_3d", "rocko_trailer", "raea", "raysynapse",
+    }
+    if target not in valid_targets:
+        raise StudioError(
+            400, "invalid_argument", "Choose rocko_3d, rocko_trailer, godot, unity, or unreal."
+        )
+    migrated_from = None
+    canonical = target
+    if target in LEGACY_TARGET_ALIASES:
+        migrated_from = target
+        canonical = LEGACY_TARGET_ALIASES[target]
+    engine = canonical.removesuffix("_mcp")
+    plan = {
+        "target": canonical,
+        "engine": engine,
+        "project_id": project["project_id"],
+        "revision": project["revision"],
+        "output_dir": str(output_dir) if output_dir else None,
+        "files": {},
+        "steps": [],
+    }
+    if migrated_from:
+        plan["migrated_from"] = migrated_from
     if engine == "godot":
-        plan["files"] = generate_godot_files(project)
+        plan["files"] = _summarize_plan_files(generate_godot_files(project))
+        plan["scenes"] = _summarize_plan_scenes(project)
         plan["steps"] = [
-            "Review the starter files.",
-            "Install Godot 4 via bridge_install(target='godot') and run bridge_run(target='godot', action='export_and_verify'), or copy the files into a Godot 4 project.",
+            "Review the starter file manifest (run bridge_run target='godot' to materialize project files).",
+            "Install Godot 4 via bridge_install(target='godot') and run bridge_run(target='godot', action='export_and_verify').",
         ]
-    elif engine == "raysynapse":
-        effective_data_dir = Path(data_dir) if data_dir is not None else (APP_ROOT / "data")
-        rs_info = _resolve_raysynapse_sdk(effective_data_dir)
-        plan["files"] = generate_raysynapse_files(project)
+    elif engine == "rocko_3d":
+        plan["files"] = _summarize_plan_files(generate_rocko_3d_files(project))
+        plan["scenes"] = _summarize_plan_scenes(project)
         plan.update(
-            ready=rs_info is not None,
-            path=rs_info["path"] if rs_info else None,
-            version=rs_info["version"] if rs_info else None,
-            source=RAYSYNAPSE_SOURCE,
-            license=RAYSYNAPSE_LICENSE,
-            bundled=False,
+            ready=True,
+            path="builtin://rocko_3d",
+            version="0.4.0",
+            source="rocko-game-studio",
+            license=ROCKO_3D_LICENSE,
+            bundled=True,
         )
         plan["steps"] = [
-            "Install the shared RaySynapse WebGPU SDK via bridge_install(target='raysynapse', accept_license=True).",
-            "Run bridge_run(project_id=..., target='raysynapse', action='export_project') to generate a self-contained WebGPU workspace.",
-            "Serve locally with python3 serve.py 8080 and open http://127.0.0.1:8080/ in a WebGPU browser.",
+            "Run bridge_run(project_id=..., target='rocko_3d', action='export_project') to write the full WebGL2 PBR workspace.",
+            "Serve locally with python3 serve.py 8080 and open http://127.0.0.1:8080/ in any modern browser.",
         ]
+    elif engine == "rocko_trailer":
+        ffmpeg_path = _resolve_ffmpeg_binary(which_fn=shutil.which)
+        plan.update(
+            ready=True,
+            command="ffmpeg" if ffmpeg_path else "stdlib_png_storyboard",
+            path=ffmpeg_path or "builtin://rocko_trailer",
+            version="0.4.0",
+            source="rocko-game-studio",
+            license=ROCKO_TRAILER_LICENSE,
+            bundled=True,
+            ffmpeg_ready=ffmpeg_path is not None,
+            storyboard=build_trailer_storyboard(project),
+        )
+        plan["steps"] = [
+            "Run bridge_run(project_id=..., target='rocko_trailer', action='export_and_render') to render deterministic PNG frames and storyboard.png (plus MP4/WebM when ffmpeg is installed).",
+            "Optionally install ffmpeg for H.264 MP4 or VP9 WebM encoding.",
+        ]
+        plan["scenes"] = _summarize_plan_scenes(project)
     else:
-        if engine == "raea":
-            effective_data_dir = Path(data_dir) if data_dir is not None else (APP_ROOT / "data")
-            raea_info = _resolve_raea_binary(effective_data_dir, which_fn=shutil.which)
-            command = raea_info["path"] if raea_info else None
-            plan.update(
-                ready=raea_info is not None,
-                command=command,
-                path=command,
-                version=raea_info["version"] if raea_info else None,
-                source=RAEA_SOURCE,
-                license=RAEA_LICENSE,
-                bundled=False,
-            )
-            plan["steps"] = [
-                "Review the FSL-1.1-ALv2 license terms.",
-                "Install the shared raea runtime via bridge_install(target='raea', accept_license=True) or ensure raea is on PATH.",
-                "Run bridge_run(project_id=..., target='raea', action='export_and_render') to generate edit.tsx and render out.mp4.",
-            ]
-        else:
-            plan["steps"] = ["Confirm local MCP readiness.", "Create a new target project.", "Review and map scene entities before import."]
-        plan["scenes"] = [
-            {"id": scene["id"], "entities": [
-                {"id": entity["id"], "position": xyz(entity.get("position", [0, 0]))}
-                for entity in scene["entities"]
-            ]}
-            for scene in project["scenes"]
-        ]
+        plan["steps"] = ["Confirm local MCP readiness.", "Create a new target project.", "Review and map scene entities before import."]
+        plan["scenes"] = _summarize_plan_scenes(project)
     return plan
 
 

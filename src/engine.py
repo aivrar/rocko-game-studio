@@ -17,9 +17,29 @@ TEMPLATES = [
     {"id": "threejs_3d", "name": "3D Explorer", "mode": "3d", "gameplay": "explorer"},
     {"id": "playcanvas_3d", "name": "Physics Sandbox", "mode": "3d", "gameplay": "sandbox"},
     {"id": "godot_bridge", "name": "Top-Down Arena", "mode": "2d", "gameplay": "top_down"},
-    {"id": "gelatin_3d", "name": "Gelatin 3D (Zero-Dep WebGPU)", "mode": "3d", "gameplay": "explorer"},
-    {"id": "raysynapse_3d", "name": "RaySynapse 3D (Photometric WebGPU)", "mode": "3d", "gameplay": "explorer"},
+    {"id": "rocko_3d", "name": "Rocko 3D (Native WebGL2 PBR)", "mode": "3d", "gameplay": "explorer"},
 ]
+LEGACY_TEMPLATE_ALIASES = {
+    "raysynapse_3d": "rocko_3d",
+    "gelatin_3d": "rocko_3d",
+}
+
+
+def resolve_template_id(template_id):
+    if template_id in LEGACY_TEMPLATE_ALIASES:
+        return LEGACY_TEMPLATE_ALIASES[template_id], template_id
+    return template_id, None
+
+
+def migrate_project_copy(project):
+    """Return a copy of project with legacy template IDs cleanly aliased to rocko_3d."""
+    tpl = project.get("template")
+    if tpl in LEGACY_TEMPLATE_ALIASES:
+        updated = dict(project)
+        updated["template"] = LEGACY_TEMPLATE_ALIASES[tpl]
+        updated["migrated_from"] = tpl
+        return updated
+    return project
 SCRIPT_BYTES = 8_192
 ASSET_FORMATS = {
     ".glb": ("mesh", "model/gltf-binary"),
@@ -68,13 +88,14 @@ def make_entity(entity_id, name, position, color, kind="prop"):
 
 
 def new_project(project_id, name, template_id, root, mode=None):
-    template = next((item for item in TEMPLATES if item["id"] == template_id), None)
+    canonical_template, migrated_from = resolve_template_id(template_id)
+    template = next((item for item in TEMPLATES if item["id"] == canonical_template), None)
     if template is None:
         raise invalid("Unknown engine template.")
     mode = mode or template["mode"]
-    if mode not in {"2d", "3d"} or (template_id != "godot_bridge" and mode != template["mode"]):
+    if mode not in {"2d", "3d"} or (canonical_template != "godot_bridge" and mode != template["mode"]):
         raise invalid("Mode does not match the engine template.")
-    gameplay = "explorer" if mode == "3d" and template_id == "godot_bridge" else template["gameplay"]
+    gameplay = "explorer" if mode == "3d" and canonical_template == "godot_bridge" else template["gameplay"]
     entities = [
         make_entity("player", "Player", [100, 300, 0], "#5eead4", "player"),
         make_entity("goal", "Goal", [660, 320, 0], "#fbbf24", "goal"),
@@ -121,14 +142,17 @@ def new_project(project_id, name, template_id, root, mode=None):
                     physics={"body_type": "dynamic", "collider": {"shape": "box"}, "restitution": 0.65},
                 )
             entities.append(ent)
-    return {
+    doc = {
         "id": project_id, "project_id": project_id, "name": name, "root": str(root) if root else None,
-        "template": template_id, "mode": mode, "gameplay": gameplay, "license": "MIT", "revision": 1,
+        "template": canonical_template, "mode": mode, "gameplay": gameplay, "license": "MIT", "revision": 1,
         "active_scene": "main", "scenes": [
             {"id": "main", "name": "Main", "width": 800, "height": 450, "entities": entities},
         ],
         "scripts": [], "assets": [],
     }
+    if migrated_from:
+        doc["migrated_from"] = migrated_from
+    return doc
 
 
 def find_record(records, record_id):

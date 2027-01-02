@@ -1,11 +1,10 @@
-"""Wave-4 security and reliability regression tests for Rocko Game Studio."""
+"""Security and reliability regression tests for Rocko Game Studio."""
 from __future__ import annotations
 
 import importlib.util
 import io
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tarfile
 import tempfile
@@ -13,6 +12,7 @@ import threading
 import time
 import unittest
 import warnings
+import zipfile
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,25 +21,7 @@ APP = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(APP)
 
 
-def _make_tar_gz(entries: list[tuple[str, str, bytes | str]]) -> bytes:
-    """Build a tar.gz from (name, kind['file'|'sym'], payload_or_linkname)."""
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-        for name, kind, data in entries:
-            ti = tarfile.TarInfo(name)
-            if kind == "sym":
-                ti.type = tarfile.SYMTYPE
-                ti.linkname = str(data)
-                tf.addfile(ti)
-            else:
-                payload = data if isinstance(data, bytes) else str(data).encode("utf-8")
-                ti.size = len(payload)
-                ti.mode = 0o755 if name.endswith("/raea") else 0o644
-                tf.addfile(ti, io.BytesIO(payload))
-    return buf.getvalue()
-
-
-class Wave4GameSecurityTests(unittest.TestCase):
+class GameSecurityTests(unittest.TestCase):
     def setUp(self):
         base = ROOT / "data"
         base.mkdir(parents=True, exist_ok=True)
@@ -52,12 +34,10 @@ class Wave4GameSecurityTests(unittest.TestCase):
         env_patch = patch.dict(os.environ, {"ROCKO_SHARED_RUNTIMES_DIR": str(self.shared_dir)})
         env_patch.start()
         self.addCleanup(env_patch.stop)
-        self.context = {"data_dir": str(self.data_dir), "actor": "wave4"}
+        self.context = {"data_dir": str(self.data_dir), "actor": "security-test"}
 
     def call(self, tool, arguments=None, **context):
         return APP.invoke(tool, arguments or {}, {**self.context, **context})
-
-    # --- Defect 1: Overbroad portable root policy ---
 
     def test_portable_root_policy_denies_bare_drives_state_roots_and_sensitive_paths(self):
         self.assertFalse(hasattr(APP.storage, "_is_non_c_portable_path"))
@@ -67,7 +47,6 @@ class Wave4GameSecurityTests(unittest.TestCase):
             self.assertFalse(APP.storage._is_bare_drive_or_state_root(r), f"bare/state root leaked: {r}")
             self.assertNotEqual(r, APP.storage.APP_ROOT)
 
-        # Bare drives, unconfigured non-C drives, system/state roots, and sensitive Rocko folders must fail
         denied = [
             "E:/",
             "E:\\",
@@ -103,7 +82,6 @@ class Wave4GameSecurityTests(unittest.TestCase):
                 with self.assertRaises(APP.storage.StudioError):
                     APP.storage.contained_path(bad)
 
-        # Poisoned env vars cannot widen roots to bare drives or sensitive directories
         with patch.dict(
             os.environ,
             {
@@ -119,7 +97,6 @@ class Wave4GameSecurityTests(unittest.TestCase):
                     with self.assertRaises(APP.storage.StudioError):
                         APP.storage.contained_path(bad)
 
-        # Valid app data & explicit workspace/export paths continue to pass
         valid_dir = self.data_dir / "my_game_workspace"
         valid_dir.mkdir()
         self.assertEqual(APP.storage.contained_path(str(valid_dir)), valid_dir)
@@ -137,7 +114,6 @@ class Wave4GameSecurityTests(unittest.TestCase):
                 APP.storage.contained_path("E:/rocko_portable_state/guardian-state/x")
 
     def test_project_create_and_bridge_status_reject_forbidden_roots(self):
-        # Top-level APP_ROOT/data itself is a forbidden project root; dedicated child directory succeeds
         bad_create = self.call("project_create", {"name": "Bad Root", "root": str(APP.storage.APP_ROOT / "data")})
         self.assertFalse(bad_create["ok"])
         bad_core = self.call("project_create", {"name": "Core Root", "root": "E:/AgentRocko"})
@@ -155,100 +131,42 @@ class Wave4GameSecurityTests(unittest.TestCase):
         ok_status = self.call("bridge_status", {"root": str(good_root)})
         self.assertTrue(ok_status["ok"], ok_status)
 
-    # --- Defect 2: Multi-hop symlink chain escape, broken & looping symlinks ---
+    def test_godot_zip_and_npm_tgz_reject_symlinks_and_traversal(self):
+        # 1. Symlink inside Godot zip archive
+        bad_zip = self.tmp_path / "sym_godot.zip"
+        with zipfile.ZipFile(bad_zip, "w") as zf:
+            zi = zipfile.ZipInfo("Godot_v4.8-stable_linux.x86_64")
+            zi.external_attr = (0o120777 & 0xFFFF) << 16
+            zf.writestr(zi, "/etc/passwd")
+        stage = self.tmp_path / "godot_stage"
+        stage.mkdir()
+        with self.assertRaises(APP.storage.StudioError) as ctx:
+            APP.bridges._safe_extract_godot_zip(bad_zip, stage)
+        self.assertEqual(ctx.exception.info["code"], "unsafe_archive")
 
-    def _can_create_symlinks(self) -> bool:
-        probe_target = self.tmp_path / "sym_probe_target.txt"
-        probe_link = self.tmp_path / "sym_probe_link"
-        probe_target.write_text("ok", encoding="utf-8")
-        try:
-            os.symlink(str(probe_target), probe_link)
-            probe_link.unlink(missing_ok=True)
-            return True
-        except OSError:
-            return False
-
-    def test_raea_tar_extract_rejects_multihop_symlink_escape_broken_and_loop(self):
-        # Multi-hop reverse-order attack:
-        # 1) raea/sub/pwn -> dir_link/../../outside.txt (lexically stage/outside.txt, passes single-pass check!)
-        # 2) raea/sub/dir_link -> .. (lexically stage, turns sub/pwn into stage/../../outside.txt -> ESCAPE!)
-        outside_file = self.tmp_path / "outside.txt"
-        outside_file.write_text("host-secret", encoding="utf-8")
-        multihop_tar = _make_tar_gz([
-            ("raea/bin/raea", "file", b"#!/bin/sh\necho ok\n"),
-            ("raea/sub/pwn", "sym", "dir_link/../../outside.txt"),
-            ("raea/sub/dir_link", "sym", ".."),
-        ])
-        loop_tar = _make_tar_gz([
-            ("raea/bin/raea", "file", b"#!/bin/sh\necho ok\n"),
-            ("raea/share/a", "sym", "b"),
-            ("raea/share/b", "sym", "a"),
-        ])
-        broken_tar = _make_tar_gz([
-            ("raea/bin/raea", "file", b"#!/bin/sh\necho ok\n"),
-            ("raea/share/dangling", "sym", "nonexistent_target"),
-        ])
-        valid_tar = _make_tar_gz([
-            ("raea/bin/raea", "file", b"#!/bin/sh\necho ok\n"),
-            ("raea/share/valid_link", "sym", "../bin/raea"),
-        ])
-
-        if self._can_create_symlinks():
-            for label, payload in (("multihop", multihop_tar), ("loop", loop_tar), ("broken", broken_tar)):
-                with self.subTest(case=label):
-                    arc = self.tmp_path / f"{label}.tar.gz"
-                    arc.write_bytes(payload)
-                    stage = self.tmp_path / f"stage_{label}"
-                    stage.mkdir()
-                    with self.assertRaises(APP.storage.StudioError) as ctx:
-                        APP.bridges._safe_extract_raea_tar_gz(arc, stage)
-                    self.assertEqual(ctx.exception.info["code"], "unsafe_archive")
-
-            # Valid internal symlink still extracts cleanly
-            ok_arc = self.tmp_path / "valid.tar.gz"
-            ok_arc.write_bytes(valid_tar)
-            ok_stage = self.tmp_path / "stage_valid"
-            ok_stage.mkdir()
-            final_bin = APP.bridges._safe_extract_raea_tar_gz(ok_arc, ok_stage)
-            self.assertTrue(final_bin.is_file())
-            self.assertTrue((ok_stage / "share" / "valid_link").is_symlink())
-        else:
-            # Windows without symlink privilege: simulate symlink table to exercise Pass-2 validation directly
-            for label, payload, mode in (
-                ("multihop", multihop_tar, "escape"),
-                ("loop", loop_tar, "loop"),
-                ("broken", broken_tar, "broken"),
-            ):
-                with self.subTest(case=label):
-                    arc = self.tmp_path / f"sim_{label}.tar.gz"
-                    arc.write_bytes(payload)
-                    stage = self.tmp_path / f"sim_stage_{label}"
-                    stage.mkdir()
-                    fake_links: dict[Path, str] = {}
-                    real_resolve = Path.resolve
-
-                    def _fake_symlink(src, dst, _links=fake_links):
-                        dst_p = Path(dst)
-                        _links[dst_p] = str(src)
-                        dst_p.write_text("symlink-stub", encoding="utf-8")
-
-                    def _fake_resolve(self_path, strict=False, _links=fake_links, _mode=mode, _stage=stage):
-                        if self_path in _links and strict:
-                            if _mode == "escape" and self_path.name == "pwn":
-                                return outside_file.resolve()
-                            if _mode == "loop":
-                                raise RuntimeError("Symlink loop")
-                            if _mode == "broken":
-                                raise FileNotFoundError("broken symlink")
-                        return real_resolve(self_path, strict=strict)
-
-                    with patch.object(os, "symlink", side_effect=_fake_symlink), \
-                         patch.object(Path, "resolve", _fake_resolve):
-                        with self.assertRaises(APP.storage.StudioError) as ctx:
-                            APP.bridges._safe_extract_raea_tar_gz(arc, stage)
-                    self.assertEqual(ctx.exception.info["code"], "unsafe_archive")
-
-    # --- Defect 3: Strict _runtime_env allow-list, bounded capture, process-group kill ---
+        # 2. Traversal + symlink inside npm tgz
+        for label, kind, name, data in (
+            ("sym", tarfile.SYMTYPE, "package/escape", "../../etc/passwd"),
+            ("trav", tarfile.REGTYPE, "package/../../evil.js", b"alert(1)"),
+        ):
+            with self.subTest(case=label):
+                buf = io.BytesIO()
+                with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+                    ti = tarfile.TarInfo(name)
+                    ti.type = kind
+                    if kind == tarfile.SYMTYPE:
+                        ti.linkname = str(data)
+                        tf.addfile(ti)
+                    else:
+                        ti.size = len(data)
+                        tf.addfile(ti, io.BytesIO(data))
+                tgz = self.tmp_path / f"{label}.tgz"
+                tgz.write_bytes(buf.getvalue())
+                dest = self.tmp_path / f"npm_{label}"
+                dest.mkdir()
+                with self.assertRaises(APP.storage.StudioError) as ctx2:
+                    APP.bridges._safe_extract_npm_tgz(tgz, dest)
+                self.assertEqual(ctx2.exception.info["code"], "unsafe_archive_entry")
 
     def test_runtime_env_strips_host_secrets_and_filters_wsl_path(self):
         runtime_dir = self.data_dir / "runtime"
@@ -269,7 +187,6 @@ class Wave4GameSecurityTests(unittest.TestCase):
         self.assertEqual(env["TMP"], str(runtime_dir / "tmp"))
         self.assertIn("XDG_CACHE_HOME", env)
 
-        # On Linux/WSL, /mnt/c entries are stripped from inherited PATH
         raw_path = os.pathsep.join(["/usr/local/bin", "/mnt/c/Windows/System32", "/usr/bin", "/mnt/C/Program Files/Node"])
         with patch.object(APP.bridges, "_is_posix_host", return_value=True), \
              patch.dict(os.environ, {"PATH": raw_path}):
@@ -284,7 +201,6 @@ class Wave4GameSecurityTests(unittest.TestCase):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always", ResourceWarning)
 
-            # 1. Bounded capture: child emits 256 KiB on stdout + 256 KiB on stderr; completes cleanly & truncated
             noisy = APP.bridges._run_subprocess(
                 [sys.executable, "-c", "import sys; sys.stdout.write('A'*262144); sys.stderr.write('B'*262144)"],
                 env=env,
@@ -296,7 +212,6 @@ class Wave4GameSecurityTests(unittest.TestCase):
             self.assertIn("[truncated]", noisy["stdout"])
             self.assertIn("[truncated]", noisy["stderr"])
 
-            # 2. Timeout kills process tree cleanly and raises 504 execution_timeout
             child_code = (
                 "import subprocess, sys, time; "
                 "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
@@ -309,8 +224,6 @@ class Wave4GameSecurityTests(unittest.TestCase):
 
         self.assertEqual([w for w in seen if issubclass(w.category, ResourceWarning)], [])
 
-    # --- Defect 4: Per-target file locks & WSL /mnt/c/ PATH filter ---
-
     def test_target_lock_serializes_concurrent_ops_and_times_out_on_contention(self):
         active = 0
         max_concurrent = 0
@@ -318,7 +231,7 @@ class Wave4GameSecurityTests(unittest.TestCase):
 
         def worker(idx):
             nonlocal active, max_concurrent
-            with APP.bridges._target_lock(self.data_dir, "raea"):
+            with APP.bridges._target_lock(self.data_dir, "rocko_3d"):
                 active += 1
                 max_concurrent = max(max_concurrent, active)
                 events.append(f"enter-{idx}")
@@ -337,7 +250,6 @@ class Wave4GameSecurityTests(unittest.TestCase):
             self.assertEqual(max_concurrent, 1)
             self.assertEqual(len(events), 4)
 
-            # Contention timeout returns 409 bridge_busy
             entered = threading.Event()
             release = threading.Event()
 
@@ -362,29 +274,44 @@ class Wave4GameSecurityTests(unittest.TestCase):
 
         self.assertEqual([w for w in seen if issubclass(w.category, ResourceWarning)], [])
 
-    def test_wsl_mnt_c_interop_paths_filtered_for_raea_and_godot(self):
+    def test_wsl_mnt_c_interop_paths_filtered_for_godot_and_ffmpeg(self):
         with patch.object(APP.bridges, "_is_posix_host", return_value=True):
-            raea_c = APP.bridges._resolve_raea_binary(
-                self.data_dir, which_fn=lambda name: "/mnt/c/Users/dev/raea.exe"
-            )
-            self.assertIsNone(raea_c)
-
             godot_c = APP.bridges._resolve_godot_binary(
                 self.data_dir, which_fn=lambda name: "/mnt/C/Program Files/Godot/godot4.exe"
             )
             self.assertIsNone(godot_c)
 
-            raea_linux = APP.bridges._resolve_raea_binary(
-                self.data_dir, which_fn=lambda name: "/usr/local/bin/raea"
+            ffmpeg_c = APP.bridges._resolve_ffmpeg_binary(
+                which_fn=lambda name: "/mnt/c/ffmpeg/bin/ffmpeg.exe"
             )
-            self.assertIsNotNone(raea_linux)
-            self.assertEqual(raea_linux["path"], "/usr/local/bin/raea")
+            self.assertIsNone(ffmpeg_c)
 
             godot_linux = APP.bridges._resolve_godot_binary(
                 self.data_dir, which_fn=lambda name: "/usr/bin/godot4" if name == "godot4" else None
             )
             self.assertIsNotNone(godot_linux)
             self.assertEqual(godot_linux["path"], "/usr/bin/godot4")
+
+            ffmpeg_linux = APP.bridges._resolve_ffmpeg_binary(
+                which_fn=lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None
+            )
+            self.assertEqual(ffmpeg_linux, "/usr/bin/ffmpeg")
+
+    def test_kill_process_tree_never_calls_os_kill_on_windows(self):
+        class _FakeProc:
+            pid = 42424
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                pass
+
+        with patch.object(os, "name", "nt"), \
+             patch.object(os, "kill", side_effect=AssertionError("os.kill must never be called on nt")), \
+             patch.object(APP.bridges.subprocess, "run") as mock_run:
+            APP.bridges._kill_process_tree(_FakeProc())
+            mock_run.assert_called_once()
 
 
 if __name__ == "__main__":

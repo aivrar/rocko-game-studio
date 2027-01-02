@@ -1,4 +1,4 @@
-"""Managed local engine bridges: shared runtimes, 1-click install/remove, and live runs."""
+"""Managed local engine bridges, built-in native MIT engines, and JS pack installer."""
 
 import base64
 import datetime
@@ -6,11 +6,13 @@ import fnmatch
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -21,10 +23,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from contextlib import contextmanager
 from pathlib import Path
-
-_ORIG_SHUTIL_WHICH = shutil.which
 
 from .engine import identifier, xyz
 from .storage import (
@@ -33,6 +34,7 @@ from .storage import (
     assert_no_symlinks,
     contained_path,
     directory,
+    evict_page_cache,
     invalid,
     is_forbidden_export_root,
     json_text,
@@ -41,26 +43,19 @@ from .storage import (
     validate_runtime_dir,
 )
 
-RAEA_REPO = "shinyobjectz/raea"
-RAEA_REPO_URL = "https://github.com/shinyobjectz/raea"
-RAEA_RELEASES_API = "https://api.github.com/repos/shinyobjectz/raea/releases/latest"
-RAEA_LICENSE_ID = "FSL-1.1-ALv2"
-RAEA_LICENSE = (
-    "FSL-1.1-ALv2 (converts to Apache-2.0 after 2 years) "
-    "— user-installed external React/TS + Rust/Bevy GPU runtime"
-)
+_ORIG_SHUTIL_WHICH = shutil.which
+
+ROCKO_3D_LICENSE_ID = "MIT"
+ROCKO_3D_LICENSE = "MIT — Native Rocko WebGL2 Cook-Torrance PBR 3D Game Runtime & Exporter"
+
+ROCKO_TRAILER_LICENSE_ID = "MIT"
+ROCKO_TRAILER_LICENSE = "MIT — Native Rocko Gameplay Trailer & Promo Card Renderer (PNG + optional FFmpeg)"
 
 GODOT_REPO = "godotengine/godot"
 GODOT_REPO_URL = "https://github.com/godotengine/godot"
 GODOT_RELEASES_API = "https://api.github.com/repos/godotengine/godot/releases/latest"
 GODOT_LICENSE_ID = "MIT"
 GODOT_LICENSE = "MIT — Godot Engine 4 (godotengine/godot)"
-
-RAYSYNAPSE_REPO = "georgevibing/raysynapse"
-RAYSYNAPSE_REPO_URL = "https://github.com/georgevibing/raysynapse"
-RAYSYNAPSE_RELEASES_API = "https://api.github.com/repos/georgevibing/raysynapse/releases?per_page=10"
-RAYSYNAPSE_LICENSE_ID = "MIT"
-RAYSYNAPSE_LICENSE = "MIT — RaySynapse WebGPU WASM 3D Game Engine (georgevibing/raysynapse)"
 
 OTHER_COMMANDS = {
     "material_maker": ("material-maker", "material_maker"),
@@ -69,6 +64,12 @@ OTHER_COMMANDS = {
 }
 GODOT_COMMANDS = ("godot4", "godot", "godot-mono")
 GODOT_MCP_COMMANDS = ("godot-ai-mcp", "godot-mcp")
+
+LEGACY_TARGET_ALIASES = {
+    "raea": "rocko_trailer",
+    "raysynapse": "rocko_3d",
+}
+REMOVED_JS_PACKS = frozenset({"gelatin", "rigby2d"})
 
 JS_PACK_SPECS = {
     "three": {
@@ -100,18 +101,6 @@ JS_PACK_SPECS = {
         "license": "Apache-2.0",
         "repo": "dimforge/rapier.js",
     },
-    "gelatin": {
-        "npm_package": "@gelatin/engine",
-        "candidates": ("@gelatin/engine", "gelatin"),
-        "license": "MIT",
-        "repo": "IanCadle/Gelatin",
-    },
-    "rigby2d": {
-        "npm_package": "@rigby2d/pixi-js",
-        "candidates": ("@rigby2d/pixi-js", "rigby2d"),
-        "license": "Apache-2.0 / MIT",
-        "repo": "jaisurya-dev-art/rigby2d",
-    },
 }
 
 ALLOWED_DOWNLOAD_HOSTS = frozenset(
@@ -125,8 +114,7 @@ ALLOWED_DOWNLOAD_HOSTS = frozenset(
         "registry.npmjs.org",
     }
 )
-# Raea Linux x86_64 archive is ~346 MB compressed (~900 MB extracted);
-# Godot 4 Linux x86_64 zip is ~64 MB compressed. Keep generous streaming limits.
+# Godot 4 Linux x86_64 zip is ~64 MB compressed. Keep bounded streaming limits.
 MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 4 * 1024 * 1024 * 1024
 MAX_EXTRACTED_FILES = 100_000
@@ -137,7 +125,7 @@ MAX_OUTPUT_CHARS = 4_000
 MAX_CAPTURE_BYTES = 64 * 1024
 OUTPUT_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.(?:mp4|mov|webm|png)\Z")
 EXPORT_MARKER_NAME = ".rocko-bridge-export.json"
-USER_AGENT = "RockoGameStudio/0.3.6"
+USER_AGENT = "RockoGameStudio/0.4.0"
 _TARGET_LOCK_TIMEOUT = 30.0
 _THREAD_LOCKS = {}
 _THREAD_LOCKS_GUARD = threading.Lock()
@@ -235,7 +223,7 @@ def fetch_json(url, *, timeout=30):
             raw = resp.read(MAX_METADATA_BYTES + 1)
     except urllib.error.HTTPError as err:
         raise StudioError(
-            502, "download_failed", f"GitHub request failed with HTTP {err.code}.", url=safe_url
+            502, "download_failed", f"Upstream request failed with HTTP {err.code}.", url=safe_url
         ) from None
     except (urllib.error.URLError, TimeoutError, OSError) as err:
         raise StudioError(
@@ -246,40 +234,10 @@ def fetch_json(url, *, timeout=30):
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
-        raise StudioError(502, "invalid_release_metadata", "GitHub release metadata was not valid JSON.") from None
+        raise StudioError(502, "invalid_release_metadata", "Release metadata was not valid JSON.") from None
     if not isinstance(parsed, dict):
-        raise StudioError(502, "invalid_release_metadata", "GitHub release metadata must be a JSON object.")
+        raise StudioError(502, "invalid_release_metadata", "Release metadata must be a JSON object.")
     return parsed
-
-
-def fetch_json_list(url, *, timeout=30):
-    safe_url = _validate_download_url(url)
-    req = urllib.request.Request(
-        safe_url,
-        headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"},
-    )
-    try:
-        with _http_open(req, timeout=timeout) as resp:
-            raw = resp.read(MAX_METADATA_BYTES + 1)
-    except urllib.error.HTTPError as err:
-        raise StudioError(
-            502, "download_failed", f"GitHub request failed with HTTP {err.code}.", url=safe_url
-        ) from None
-    except (urllib.error.URLError, TimeoutError, OSError) as err:
-        raise StudioError(
-            502, "download_failed", f"Network request failed: {err}", url=safe_url
-        ) from None
-    if len(raw) > MAX_METADATA_BYTES:
-        raise StudioError(413, "size_limit", "Release metadata exceeds size limit.")
-    try:
-        parsed = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        raise StudioError(502, "invalid_release_metadata", "GitHub release metadata was not valid JSON.") from None
-    if isinstance(parsed, dict):
-        return [parsed]
-    if not isinstance(parsed, list):
-        raise StudioError(502, "invalid_release_metadata", "GitHub releases metadata must be a JSON array.")
-    return [item for item in parsed if isinstance(item, dict)]
 
 
 def fetch_text(url, *, timeout=30):
@@ -324,13 +282,7 @@ def download_to_file(url, dest_path, *, max_bytes=MAX_DOWNLOAD_BYTES, timeout=12
                 h256.update(chunk)
                 h512.update(chunk)
             out.flush()
-            fadvise = getattr(os, "posix_fadvise", None)
-            dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
-            if fadvise is not None and dontneed is not None and total >= (4 << 20):
-                try:
-                    fadvise(out.fileno(), 0, 0, dontneed)
-                except (OSError, ValueError):
-                    pass
+            evict_page_cache(out.fileno(), size_bytes=total)
     except StudioError:
         dest_path.unlink(missing_ok=True)
         raise
@@ -352,20 +304,15 @@ def download_to_file(url, dest_path, *, max_bytes=MAX_DOWNLOAD_BYTES, timeout=12
 
 def _file_sha256(path):
     hasher = hashlib.sha256()
+    total = 0
     with open(path, "rb") as stream:
         while True:
             chunk = stream.read(STREAM_CHUNK_BYTES)
             if not chunk:
                 break
+            total += len(chunk)
             hasher.update(chunk)
-        fadvise = getattr(os, "posix_fadvise", None)
-        dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
-        if fadvise is not None and dontneed is not None:
-            try:
-                if os.fstat(stream.fileno()).st_size >= (4 << 20):
-                    fadvise(stream.fileno(), 0, 0, dontneed)
-            except (OSError, ValueError):
-                pass
+        evict_page_cache(stream.fileno(), size_bytes=total)
     return hasher.hexdigest()
 
 
@@ -466,150 +413,6 @@ def _safe_member_relpath(raw_name, *, strip_root=None):
     return Path(*parts)
 
 
-def _validate_internal_link_target(stage_abs, rel, linkname, *, is_hardlink=False, strip_root=None):
-    norm_link = (linkname or "").replace("\\", "/")
-    if not norm_link or norm_link.startswith("/") or re.match(r"^[A-Za-z]:", norm_link):
-        raise StudioError(422, "unsafe_archive", f"Archive link has unsafe target: {rel} -> {linkname}")
-    if is_hardlink:
-        target_rel = _safe_member_relpath(norm_link, strip_root=strip_root)
-        if target_rel is None:
-            raise StudioError(422, "unsafe_archive", f"Archive hardlink target is invalid: {rel}")
-        candidate = os.path.normpath(os.path.join(stage_abs, str(target_rel)))
-    else:
-        base_dir = os.path.dirname(os.path.join(stage_abs, str(rel)))
-        candidate = os.path.normpath(os.path.join(base_dir, norm_link))
-    if candidate != stage_abs and not candidate.startswith(stage_abs + os.sep):
-        raise StudioError(422, "unsafe_archive", f"Archive link escapes extract root: {rel} -> {linkname}")
-    return candidate
-
-
-def _safe_extract_raea_tar_gz(archive_path, stage_dir):
-    """Safely extract Raea tar.gz into stage_dir (allowing benign SDK dotfiles & internal relative symlinks)."""
-    total_expanded = 0
-    file_count = 0
-    found_raea = None
-    deferred_symlinks = []
-    deferred_hardlinks = []
-    stage_abs = os.path.normpath(str(stage_dir.resolve()))
-    try:
-        tf = tarfile.open(archive_path, mode="r:gz")
-    except (tarfile.TarError, OSError) as err:
-        raise StudioError(422, "unsafe_archive", f"Invalid tar.gz archive: {err}") from None
-    with tf:
-        members = tf.getmembers()
-        normalized_names = [re.sub(r"^(\./)+", "", m.name.replace("\\", "/")) for m in members]
-        top_dirs = {
-            name.split("/", 1)[0]
-            for name in normalized_names
-            if name
-        }
-        strip_root = next(iter(top_dirs)) if len(top_dirs) == 1 and any(
-            "/" in name for name in normalized_names
-        ) else None
-        for member in members:
-            if member.isdev() or member.isfifo() or member.ischr() or member.isblk():
-                raise StudioError(
-                    422, "unsafe_archive", f"Archive contains disallowed special file: {member.name}"
-                )
-            rel = _safe_member_relpath(member.name, strip_root=strip_root)
-            if rel is None:
-                continue
-            dest_abs = os.path.normpath(os.path.join(stage_abs, str(rel)))
-            if dest_abs != stage_abs and not dest_abs.startswith(stage_abs + os.sep):
-                raise StudioError(422, "unsafe_archive", f"Archive entry escapes extract root: {member.name}")
-            if member.isdir():
-                Path(dest_abs).mkdir(parents=True, exist_ok=True)
-                continue
-            if member.issym():
-                _validate_internal_link_target(stage_abs, rel, member.linkname, is_hardlink=False)
-                deferred_symlinks.append((Path(dest_abs), member.linkname))
-                continue
-            if member.islnk():
-                target_abs = _validate_internal_link_target(
-                    stage_abs, rel, member.linkname, is_hardlink=True, strip_root=strip_root
-                )
-                deferred_hardlinks.append((Path(dest_abs), Path(target_abs)))
-                continue
-            if not member.isfile():
-                raise StudioError(422, "unsafe_archive", f"Archive contains non-regular file: {member.name}")
-            file_count += 1
-            if file_count > MAX_EXTRACTED_FILES:
-                raise StudioError(413, "archive_too_large", "Archive exceeds file count limit.")
-            dest = Path(dest_abs)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            src = tf.extractfile(member)
-            if src is None:
-                continue
-            with src, open(dest, "wb") as out:
-                while True:
-                    chunk = src.read(STREAM_CHUNK_BYTES)
-                    if not chunk:
-                        break
-                    total_expanded += len(chunk)
-                    if total_expanded > MAX_EXTRACTED_BYTES:
-                        raise StudioError(413, "archive_too_large", "Archive exceeds extracted size limit.")
-                    out.write(chunk)
-            if member.mode & 0o111:
-                os.chmod(dest, 0o755)
-            else:
-                os.chmod(dest, 0o644)
-            if dest.name == "raea" and (found_raea is None or rel == Path("bin") / "raea"):
-                found_raea = dest
-    # Create validated internal links only after all regular files are safely written.
-    for link_dest, target_path in deferred_hardlinks:
-        if target_path.is_file() and not target_path.is_symlink():
-            link_dest.parent.mkdir(parents=True, exist_ok=True)
-            if not link_dest.exists():
-                os.link(target_path, link_dest)
-    stage_resolved = stage_dir.resolve()
-    created_symlinks = []
-    # Pass 1: create all deferred symlinks after ensuring parent dirs do not traverse symlinks.
-    for link_dest, link_target in deferred_symlinks:
-        link_dest.parent.mkdir(parents=True, exist_ok=True)
-        # Refuse if any intermediate component under stage_dir is already a symlink.
-        cur = stage_dir
-        for part in link_dest.parent.relative_to(stage_dir).parts:
-            cur = cur / part
-            if cur.is_symlink():
-                for created in created_symlinks:
-                    created.unlink(missing_ok=True)
-                raise StudioError(
-                    422, "unsafe_archive", f"Archive symlink parent traverses symlink: {link_dest.name}"
-                )
-        if link_dest.is_symlink() or link_dest.exists():
-            continue
-        os.symlink(link_target, link_dest)
-        created_symlinks.append(link_dest)
-    # Pass 2: validate EVERY symlink after all symlinks exist to catch multi-hop chains, loops, and broken links.
-    for link_dest in created_symlinks:
-        try:
-            resolved = link_dest.resolve(strict=True)
-        except (OSError, RuntimeError):
-            for created in created_symlinks:
-                created.unlink(missing_ok=True)
-            raise StudioError(
-                422, "unsafe_archive", f"Archive contains broken or looping symlink: {link_dest.name}"
-            ) from None
-        if resolved != stage_resolved and not resolved.is_relative_to(stage_resolved):
-            for created in created_symlinks:
-                created.unlink(missing_ok=True)
-            raise StudioError(
-                422, "unsafe_archive", f"Archive symlink chain escapes extract root: {link_dest.name}"
-            )
-    if found_raea is None:
-        raise StudioError(502, "archive_missing_binary", "Raea archive did not contain a 'raea' executable.")
-    final_bin = stage_dir / "bin" / "raea"
-    final_bin.parent.mkdir(parents=True, exist_ok=True)
-    if found_raea.resolve() != final_bin.resolve():
-        source_dir = found_raea.parent
-        os.replace(found_raea, final_bin)
-        for companion in list(source_dir.iterdir()):
-            if companion.is_file() and not companion.is_symlink() and ".so" in companion.name:
-                os.replace(companion, final_bin.parent / companion.name)
-    os.chmod(final_bin, 0o755)
-    return final_bin
-
-
 def _safe_extract_godot_zip(archive_path, stage_dir):
     """Safely extract Godot 4 Linux x86_64 binary from zip to stage_dir/bin/godot4."""
     total_expanded = 0
@@ -653,6 +456,8 @@ def _safe_extract_godot_zip(archive_path, stage_dir):
                 if total_expanded > MAX_EXTRACTED_BYTES:
                     raise StudioError(413, "archive_too_large", "Extracted binary exceeds size limit.")
                 out.write(chunk)
+            out.flush()
+            evict_page_cache(out.fileno(), size_bytes=total_expanded)
         os.chmod(bin_path, 0o755)
         return bin_path
 
@@ -973,28 +778,6 @@ def _probe_js_pack(pack_id, search_roots):
     }
 
 
-def _resolve_raea_binary(data_dir, which_fn=shutil.which):
-    shared_dir = shared_runtimes_dir(data_dir)
-    runtime_dir = app_runtime_dir(data_dir)
-    installed_shared = _read_installed_runtime(shared_dir / "raea", "raea")
-    if installed_shared is not None:
-        return {**installed_shared, "location": "shared_runtime", "shared": True, "command": "raea"}
-    installed_app = _read_installed_runtime(runtime_dir / "raea", "raea")
-    if installed_app is not None:
-        return {**installed_app, "location": "app_runtime", "shared": False, "command": "raea"}
-    on_path = _which_non_wsl_c("raea", which_fn=which_fn)
-    if on_path:
-        return {
-            "path": on_path,
-            "version": None,
-            "sha256": None,
-            "location": "system_path",
-            "shared": False,
-            "command": "raea",
-        }
-    return None
-
-
 def _resolve_godot_binary(data_dir, which_fn=shutil.which):
     runtime_dir = app_runtime_dir(data_dir)
     shared_dir = shared_runtimes_dir(data_dir)
@@ -1018,70 +801,52 @@ def _resolve_godot_binary(data_dir, which_fn=shutil.which):
     return None
 
 
-def _read_installed_raysynapse_sdk(install_dir):
-    """Return validated receipt + entrypoint path if install_dir holds a clean RaySynapse WebGPU SDK."""
-    try:
-        assert_no_symlinks(install_dir)
-    except StudioError:
-        return None
-    if not install_dir.is_dir():
-        return None
-    receipt_path = install_dir / "install.json"
-    pkg_json = install_dir / "package.json"
-    entry_js = install_dir / "dist" / "index.js"
-    runtime_js = install_dir / "dist" / "raysynapse.js"
-    for candidate in (receipt_path, pkg_json, install_dir / "dist", entry_js, runtime_js):
-        try:
-            info = os.lstat(candidate)
-        except FileNotFoundError:
-            return None
-        if stat.S_ISLNK(info.st_mode):
-            return None
-    if not (receipt_path.is_file() and pkg_json.is_file() and entry_js.is_file() and runtime_js.is_file()):
-        return None
-    try:
-        with directory(install_dir) as fd:
-            raw = read_regular(fd, "install.json", 128 * 1024)
-        data = json.loads(raw.decode("utf-8"))
-    except (OSError, ValueError, StudioError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    version = data.get("version") or data.get("tag") or data.get("tag_name")
-    cli_path = install_dir / "cli" / "raysynapse.mjs"
-    docs_dir = install_dir / "docs"
-    return {
-        "install_dir": str(install_dir),
-        "receipt_path": str(receipt_path),
-        "path": str(entry_js),
-        "cli_path": str(cli_path) if cli_path.is_file() and not cli_path.is_symlink() else None,
-        "docs_dir": str(docs_dir) if docs_dir.is_dir() and not docs_dir.is_symlink() else None,
-        "version": str(version) if version is not None else None,
-        "sha256": data.get("archive_sha256") or data.get("entrypoint_sha256") or data.get("sha256"),
-        "license": data.get("license_detail") or data.get("license"),
-        "receipt": data,
-    }
-
-
-def _resolve_raysynapse_sdk(data_dir):
-    shared_dir = shared_runtimes_dir(data_dir)
-    runtime_dir = app_runtime_dir(data_dir)
-    installed_shared = _read_installed_raysynapse_sdk(shared_dir / "raysynapse" / "sdk")
-    if installed_shared is not None:
-        return {**installed_shared, "location": "shared_runtime", "shared": True, "command": "raysynapse"}
-    installed_app = _read_installed_raysynapse_sdk(runtime_dir / "raysynapse" / "sdk")
-    if installed_app is not None:
-        return {**installed_app, "location": "app_runtime", "shared": False, "command": "raysynapse"}
-    return None
+def _resolve_ffmpeg_binary(which_fn=shutil.which):
+    return _which_non_wsl_c("ffmpeg", which_fn=which_fn)
 
 
 def probe_bridges_and_packs(data_dir, root=None, *, which_fn=shutil.which):
-    """Read-only probe across SHARED_RUNTIMES, data/runtime, project root, and PATH."""
+    """Read-only probe across built-in native engines, SHARED_RUNTIMES, data/runtime, project root, and PATH."""
     shared_dir = shared_runtimes_dir(data_dir)
     runtime_dir = app_runtime_dir(data_dir)
+    ffmpeg_path = _resolve_ffmpeg_binary(which_fn=which_fn)
     bridges = {}
 
-    # Godot 4
+    # Built-in native MIT 3D engine & exporter
+    bridges["rocko_3d"] = {
+        "ready": True,
+        "command": "builtin",
+        "path": "builtin://rocko_3d",
+        "version": "0.4.0",
+        "location": "builtin",
+        "shared": True,
+        "source": "rocko-game-studio",
+        "license": ROCKO_3D_LICENSE,
+        "license_id": ROCKO_3D_LICENSE_ID,
+        "bundled": True,
+        "installable": False,
+        "replaces": ["raysynapse", "gelatin"],
+    }
+
+    # Built-in native MIT gameplay trailer & promo card renderer
+    bridges["rocko_trailer"] = {
+        "ready": True,
+        "command": "ffmpeg" if ffmpeg_path else "stdlib_png_storyboard",
+        "path": ffmpeg_path or "builtin://rocko_trailer",
+        "version": "0.4.0",
+        "location": "builtin",
+        "shared": True,
+        "source": "rocko-game-studio",
+        "license": ROCKO_TRAILER_LICENSE,
+        "license_id": ROCKO_TRAILER_LICENSE_ID,
+        "bundled": True,
+        "installable": False,
+        "ffmpeg_ready": ffmpeg_path is not None,
+        "ffmpeg_path": ffmpeg_path,
+        "replaces": ["raea"],
+    }
+
+    # Godot 4 (MIT, optional 1-click install)
     godot_info = _resolve_godot_binary(data_dir, which_fn=which_fn)
     godot_mcp_cmd = None
     for name in GODOT_MCP_COMMANDS:
@@ -1104,7 +869,7 @@ def probe_bridges_and_packs(data_dir, root=None, *, which_fn=shutil.which):
         "mcp_command": godot_mcp_cmd,
     }
 
-    # Optional external probe-only bridges
+    # Optional external probe-only editor bridges
     for engine_name, names in OTHER_COMMANDS.items():
         cmd = None
         cmd_path = None
@@ -1123,44 +888,7 @@ def probe_bridges_and_packs(data_dir, root=None, *, which_fn=shutil.which):
             "installable": False,
         }
 
-    # Raea (shared across Motion Studio & Game Studio)
-    raea_info = _resolve_raea_binary(data_dir, which_fn=which_fn)
-    bridges["raea"] = {
-        "ready": raea_info is not None,
-        "command": raea_info["command"] if raea_info else None,
-        "path": raea_info["path"] if raea_info else None,
-        "version": raea_info["version"] if raea_info else None,
-        "location": raea_info["location"] if raea_info else None,
-        "shared": bool(raea_info["shared"]) if raea_info else False,
-        "source": RAEA_REPO,
-        "repo_url": RAEA_REPO_URL,
-        "license": RAEA_LICENSE,
-        "license_id": RAEA_LICENSE_ID,
-        "bundled": False,
-        "installable": True,
-    }
-
-    # RaySynapse WebGPU 3D Engine SDK (shared portable pack in _shared_runtimes/raysynapse/sdk)
-    rs_info = _resolve_raysynapse_sdk(data_dir)
-    bridges["raysynapse"] = {
-        "ready": rs_info is not None,
-        "command": rs_info["command"] if rs_info else None,
-        "path": rs_info["path"] if rs_info else None,
-        "install_dir": rs_info["install_dir"] if rs_info else None,
-        "cli_path": rs_info["cli_path"] if rs_info else None,
-        "docs_dir": rs_info["docs_dir"] if rs_info else None,
-        "version": rs_info["version"] if rs_info else None,
-        "location": rs_info["location"] if rs_info else None,
-        "shared": bool(rs_info["shared"]) if rs_info else False,
-        "source": RAYSYNAPSE_REPO,
-        "repo_url": RAYSYNAPSE_REPO_URL,
-        "license": RAYSYNAPSE_LICENSE,
-        "license_id": RAYSYNAPSE_LICENSE_ID,
-        "bundled": False,
-        "installable": True,
-    }
-
-    # JS Engine Packs
+    # Industry-standard JS Engine Packs
     search_roots = [("app_runtime", runtime_dir), ("shared_runtime", shared_dir)]
     if root is not None:
         search_roots.append(("project_root", Path(root)))
@@ -1172,76 +900,6 @@ def probe_bridges_and_packs(data_dir, root=None, *, which_fn=shutil.which):
         "shared_runtimes_dir": str(shared_dir),
         "app_runtime_dir": str(runtime_dir),
     }
-
-
-def _normalize_target(target, package_name=None):
-    if target in JS_PACK_SPECS:
-        return "js_pack", target
-    if target == "js_pack":
-        if package_name not in (*JS_PACK_SPECS, "all"):
-            raise invalid("package_name must be one of three, playcanvas, phaser, rapier, gelatin, rigby2d, or all.")
-        return "js_pack", package_name
-    if target in {"raea", "godot", "raysynapse"}:
-        return target, None
-    raise invalid("target must be raea, godot, raysynapse, js_pack, or a supported JS pack name.")
-
-
-def _select_raea_assets(release):
-    assets = release.get("assets")
-    if not isinstance(assets, list):
-        raise StudioError(502, "release_asset_missing", "GitHub release contained no assets.")
-    archive = next(
-        (
-            a for a in assets
-            if isinstance(a, dict)
-            and isinstance(a.get("name"), str)
-            and fnmatch.fnmatch(a["name"], "raea-*-linux-x86_64.tar.gz")
-        ),
-        None,
-    )
-    if archive is None:
-        archive = next(
-            (
-                a for a in assets
-                if isinstance(a, dict)
-                and isinstance(a.get("name"), str)
-                and fnmatch.fnmatch(a["name"].lower(), "*linux*x86_64*.tar.gz")
-            ),
-            None,
-        )
-    if archive is None or not archive.get("browser_download_url"):
-        raise StudioError(
-            502, "release_asset_missing", "Latest raea release did not include a Linux x86_64 .tar.gz asset."
-        )
-    archive_name = archive["name"]
-    checksum = next(
-        (
-            a for a in assets
-            if isinstance(a, dict) and a.get("name") == f"{archive_name}.sha256"
-        ),
-        None,
-    )
-    if checksum is None:
-        checksum = next(
-            (
-                a for a in assets
-                if isinstance(a, dict)
-                and isinstance(a.get("name"), str)
-                and (
-                    a["name"].lower().endswith(".sha256")
-                    or "sha256" in a["name"].lower()
-                )
-            ),
-            None,
-        )
-    if checksum is None or not checksum.get("browser_download_url"):
-        raise StudioError(
-            502,
-            "checksum_missing",
-            "Latest raea release is missing a required .sha256 checksum asset.",
-            asset_name=archive_name,
-        )
-    return archive, checksum
 
 
 def _select_godot_assets(release):
@@ -1300,287 +958,6 @@ def _select_godot_assets(release):
             asset_name=archive_name,
         )
     return archive, sha256_asset, sha512_asset
-
-
-def _select_raysynapse_assets(releases):
-    """Find the newest non-draft RaySynapse release with an npm .tgz SDK and SHA256SUMS.txt."""
-    if isinstance(releases, dict):
-        candidates = [releases]
-    elif isinstance(releases, list):
-        candidates = releases
-    else:
-        candidates = []
-    for release in candidates:
-        if not isinstance(release, dict) or release.get("draft"):
-            continue
-        assets = release.get("assets")
-        if not isinstance(assets, list):
-            continue
-        archive = next(
-            (
-                a for a in assets
-                if isinstance(a, dict)
-                and isinstance(a.get("name"), str)
-                and fnmatch.fnmatch(a["name"], "raysynapse-*-npm.tgz")
-                and a.get("browser_download_url")
-            ),
-            None,
-        )
-        if archive is None:
-            continue
-        archive_name = archive["name"]
-        checksum = next(
-            (
-                a for a in assets
-                if isinstance(a, dict)
-                and isinstance(a.get("name"), str)
-                and (
-                    a["name"] == "SHA256SUMS.txt"
-                    or a["name"] == f"{archive_name}.sha256"
-                    or "sha256" in a["name"].lower()
-                )
-                and a.get("browser_download_url")
-            ),
-            None,
-        )
-        if checksum is None:
-            raise StudioError(
-                502,
-                "checksum_missing",
-                "RaySynapse release is missing a required SHA256SUMS.txt checksum asset.",
-                asset_name=archive_name,
-            )
-        return release, archive, checksum
-    raise StudioError(
-        502,
-        "release_asset_missing",
-        "No RaySynapse GitHub release included a raysynapse-*-npm.tgz asset.",
-    )
-
-
-def _install_raysynapse(data_dir, *, accept_license=None, force=False):
-    if accept_license is not True:
-        raise StudioError(
-            400,
-            "license_required",
-            "Installing RaySynapse (MIT) requires explicit license acceptance (accept_license=True).",
-            target="raysynapse",
-            repo=RAYSYNAPSE_REPO,
-            repo_url=RAYSYNAPSE_REPO_URL,
-            license=RAYSYNAPSE_LICENSE,
-            license_id=RAYSYNAPSE_LICENSE_ID,
-        )
-    shared_dir = _ensure_safe_dir(shared_runtimes_dir(data_dir))
-    rs_parent = _ensure_safe_dir(shared_dir / "raysynapse")
-    sdk_dir = rs_parent / "sdk"
-
-    if not force:
-        existing = _read_installed_raysynapse_sdk(sdk_dir)
-        if existing is not None:
-            return {
-                "target": "raysynapse",
-                "installed": True,
-                "reused": True,
-                "shared": True,
-                "version": existing["version"] or "unknown",
-                "license": RAYSYNAPSE_LICENSE,
-                "repo": RAYSYNAPSE_REPO,
-                "path": existing["path"],
-                "install_dir": existing["install_dir"],
-                "receipt_path": existing["receipt_path"],
-                "sha256": existing["sha256"] or "",
-                "smoke_check": existing["receipt"].get("smoke_check", {"reused": True}),
-            }
-
-    releases = fetch_json_list(RAYSYNAPSE_RELEASES_API)
-    release, archive_asset, checksum_asset = _select_raysynapse_assets(releases)
-    tag = str(release.get("tag_name") or release.get("name") or "latest")
-    archive_name = archive_asset["name"]
-
-    stage_root = Path(tempfile.mkdtemp(prefix="_staging_raysynapse_sdk_", dir=str(rs_parent)))
-    try:
-        archive_file = stage_root / "raysynapse-npm.tgz"
-        dl = download_to_file(archive_asset["browser_download_url"], archive_file)
-        checksum_text = fetch_text(checksum_asset["browser_download_url"])
-        expected_sha256 = _parse_checksum_for_asset(checksum_text, archive_name, hex_len=64)
-        _verify_checksum(dl["sha256"], expected_sha256, algorithm="sha256", asset_name=archive_name)
-
-        extract_dir = stage_root / "extract"
-        extract_dir.mkdir(parents=True, exist_ok=True)
-        _safe_extract_npm_tgz(archive_file, extract_dir)
-        pkg_root = extract_dir / "package"
-        if not pkg_root.is_dir():
-            subdirs = [p for p in extract_dir.iterdir() if p.is_dir()]
-            if len(subdirs) == 1:
-                pkg_root = subdirs[0]
-            else:
-                raise StudioError(422, "invalid_archive", "Unexpected RaySynapse npm tarball layout.")
-
-        pkg_json_path = pkg_root / "package.json"
-        entry_js = pkg_root / "dist" / "index.js"
-        runtime_js = pkg_root / "dist" / "raysynapse.js"
-        if not (pkg_json_path.is_file() and entry_js.is_file() and runtime_js.is_file()):
-            raise StudioError(
-                502,
-                "archive_missing_binary",
-                "RaySynapse archive did not contain required dist/index.js and dist/raysynapse.js files.",
-            )
-        pkg_meta = json.loads(pkg_json_path.read_text(encoding="utf-8"))
-        pkg_version = str(pkg_meta.get("version") or tag.lstrip("v"))
-        entry_sha256 = _file_sha256(entry_js)
-        final_entry = sdk_dir / "dist" / "index.js"
-        smoke = {
-            "passed": True,
-            "package": str(pkg_meta.get("name") or "raysynapse"),
-            "version": pkg_version,
-            "entrypoint": str(final_entry),
-            "has_docs": (pkg_root / "docs" / "index.md").is_file(),
-            "has_cli": (pkg_root / "cli" / "raysynapse.mjs").is_file(),
-        }
-        receipt = {
-            "schema_version": 1,
-            "target": "raysynapse",
-            "name": "raysynapse",
-            "repo": RAYSYNAPSE_REPO,
-            "repo_url": RAYSYNAPSE_REPO_URL,
-            "license": RAYSYNAPSE_LICENSE_ID,
-            "license_detail": RAYSYNAPSE_LICENSE,
-            "license_accepted": True,
-            "version": pkg_version,
-            "tag": tag,
-            "asset_name": archive_name,
-            "archive_sha256": dl["sha256"],
-            "archive_size_bytes": dl["size_bytes"],
-            "entrypoint_sha256": entry_sha256,
-            "entrypoint_path": str(final_entry),
-            "checksum_verified": True,
-            "smoke_check": smoke,
-            "shared": True,
-            "shared_apps": ["rocko-game-studio"],
-            "installed_by": "rocko-game-studio",
-            "installed_at": _utc_now(),
-        }
-        _write_json_atomic(pkg_root / "install.json", receipt)
-        _publish_stage_dir(pkg_root, sdk_dir)
-    finally:
-        shutil.rmtree(stage_root, ignore_errors=True)
-
-    return {
-        "target": "raysynapse",
-        "installed": True,
-        "reused": False,
-        "shared": True,
-        "version": pkg_version,
-        "license": RAYSYNAPSE_LICENSE,
-        "repo": RAYSYNAPSE_REPO,
-        "path": str(sdk_dir / "dist" / "index.js"),
-        "install_dir": str(sdk_dir),
-        "receipt_path": str(sdk_dir / "install.json"),
-        "sha256": dl["sha256"],
-        "smoke_check": smoke,
-    }
-
-
-def _install_raea(data_dir, *, accept_license=None, force=False):
-    if accept_license is not True:
-        raise StudioError(
-            400,
-            "license_required",
-            "Installing raea requires explicit license acceptance (accept_license=True).",
-            target="raea",
-            repo=RAEA_REPO,
-            repo_url=RAEA_REPO_URL,
-            license=RAEA_LICENSE,
-            license_id=RAEA_LICENSE_ID,
-        )
-    shared_dir = _ensure_safe_dir(shared_runtimes_dir(data_dir))
-    runtime_dir = _ensure_safe_dir(app_runtime_dir(data_dir))
-    raea_dir = shared_dir / "raea"
-
-    if not force:
-        existing = _read_installed_runtime(raea_dir, "raea")
-        if existing is not None:
-            return {
-                "target": "raea",
-                "installed": True,
-                "reused": True,
-                "shared": True,
-                "version": existing["version"] or "unknown",
-                "license": RAEA_LICENSE,
-                "repo": RAEA_REPO,
-                "path": existing["path"],
-                "install_dir": existing["install_dir"],
-                "receipt_path": existing["receipt_path"],
-                "sha256": existing["sha256"] or "",
-                "smoke_check": existing["receipt"].get("smoke_check", {"reused": True}),
-            }
-
-    release = fetch_json(RAEA_RELEASES_API)
-    tag = str(release.get("tag_name") or release.get("name") or "latest")
-    archive_asset, checksum_asset = _select_raea_assets(release)
-    archive_name = archive_asset["name"]
-
-    stage_root = Path(tempfile.mkdtemp(prefix="_staging_raea_", dir=str(shared_dir)))
-    try:
-        archive_file = stage_root / "archive.tar.gz"
-        dl = download_to_file(archive_asset["browser_download_url"], archive_file)
-        checksum_text = fetch_text(checksum_asset["browser_download_url"])
-        expected_sha256 = _parse_checksum_for_asset(checksum_text, archive_name, hex_len=64)
-        _verify_checksum(dl["sha256"], expected_sha256, algorithm="sha256", asset_name=archive_name)
-
-        extract_dir = stage_root / "install"
-        extract_dir.mkdir(parents=True, exist_ok=True)
-        staged_bin = _safe_extract_raea_tar_gz(archive_file, extract_dir)
-        final_bin_path = raea_dir / "bin" / "raea"
-        smoke = _smoke_check_binary(
-            staged_bin, flags_list=[["--version"], ["--help"]], runtime_dir=runtime_dir, display_path=final_bin_path
-        )
-        binary_sha256 = _file_sha256(staged_bin)
-        receipt = {
-            "schema_version": 1,
-            "managed": True,
-            "backend": "raea",
-            "install_root": str(raea_dir),
-            "entrypoint_path": str(final_bin_path),
-            "target": "raea",
-            "name": "raea",
-            "repo": RAEA_REPO,
-            "repo_url": RAEA_REPO_URL,
-            "license": RAEA_LICENSE_ID,
-            "license_detail": RAEA_LICENSE,
-            "license_accepted": True,
-            "version": tag,
-            "asset_name": archive_name,
-            "archive_sha256": dl["sha256"],
-            "archive_size_bytes": dl["size_bytes"],
-            "binary_sha256": binary_sha256,
-            "binary_path": str(final_bin_path),
-            "checksum_verified": True,
-            "smoke_check": smoke,
-            "shared": True,
-            "shared_apps": ["rocko-game-studio", "rocko-motion-studio"],
-            "installed_by": "rocko-game-studio",
-            "installed_at": _utc_now(),
-        }
-        _write_json_atomic(extract_dir / "install.json", receipt)
-        _publish_stage_dir(extract_dir, raea_dir)
-    finally:
-        shutil.rmtree(stage_root, ignore_errors=True)
-
-    return {
-        "target": "raea",
-        "installed": True,
-        "reused": False,
-        "shared": True,
-        "version": tag,
-        "license": RAEA_LICENSE,
-        "repo": RAEA_REPO,
-        "path": str(raea_dir / "bin" / "raea"),
-        "install_dir": str(raea_dir),
-        "receipt_path": str(raea_dir / "install.json"),
-        "sha256": dl["sha256"],
-        "smoke_check": smoke,
-    }
 
 
 def _install_godot(data_dir, *, accept_license=None, force=False):
@@ -1708,8 +1085,17 @@ def _safe_extract_npm_tgz(archive_path, dest_dir):
                 file_count += 1
                 if file_count > MAX_EXTRACTED_FILES:
                     raise StudioError(413, "archive_file_limit", "npm archive exceeded file count limit.")
-                if member.issym() or member.islnk() or member.isdev() or member.ischr() or member.isblk() or member.isfifo():
-                    raise StudioError(422, "unsafe_archive_entry", f"Unsafe link/device entry in npm archive: {member.name!r}")
+                if (
+                    member.issym()
+                    or member.islnk()
+                    or member.isdev()
+                    or member.ischr()
+                    or member.isblk()
+                    or member.isfifo()
+                ):
+                    raise StudioError(
+                        422, "unsafe_archive_entry", f"Unsafe link/device entry in npm archive: {member.name!r}"
+                    )
                 raw_name = re.sub(r"^(\./)+", "", member.name)
                 if not raw_name:
                     continue
@@ -1735,15 +1121,19 @@ def _safe_extract_npm_tgz(archive_path, dest_dir):
                 src_f = tf.extractfile(member)
                 if src_f is None:
                     continue
+                written = 0
                 with src_f, open(target, "wb") as out_f:
                     while True:
                         chunk = src_f.read(STREAM_CHUNK_BYTES)
                         if not chunk:
                             break
+                        written += len(chunk)
                         total_bytes += len(chunk)
                         if total_bytes > MAX_EXTRACTED_BYTES:
                             raise StudioError(413, "archive_size_limit", "npm archive exceeded extracted byte limit.")
                         out_f.write(chunk)
+                    out_f.flush()
+                    evict_page_cache(out_f.fileno(), size_bytes=written)
     except StudioError:
         raise
     except (tarfile.TarError, OSError, EOFError) as exc:
@@ -1774,9 +1164,11 @@ def _install_js_pack_from_registry(runtime_dir, npm_package):
         sha512_token = next((tok for tok in integrity.split() if tok.startswith("sha512-")), None)
         if sha512_token:
             try:
-                expected_hex = base64.b64decode(sha512_token[len("sha512-") :], validate=True).hex()
+                expected_hex = base64.b64decode(sha512_token[len("sha512-"):], validate=True).hex()
             except Exception:
-                raise StudioError(422, "checksum_invalid", f"Malformed SRI sha512 integrity for {npm_package}.") from None
+                raise StudioError(
+                    422, "checksum_invalid", f"Malformed SRI sha512 integrity for {npm_package}."
+                ) from None
             _verify_checksum(dl["sha512"], expected_hex, algorithm="sha512", asset_name=npm_package)
         elif shasum and re.fullmatch(r"[0-9a-f]{40}", shasum):
             h1 = hashlib.sha1()
@@ -1788,7 +1180,9 @@ def _install_js_pack_from_registry(runtime_dir, npm_package):
                     h1.update(chunk)
             _verify_checksum(h1.hexdigest(), shasum, algorithm="sha1", asset_name=npm_package)
         else:
-            raise StudioError(422, "checksum_invalid", f"npm registry entry for {npm_package} lacked integrity checksum.")
+            raise StudioError(
+                422, "checksum_invalid", f"npm registry entry for {npm_package} lacked integrity checksum."
+            )
 
         extract_dir = _ensure_safe_dir(stage_root / "extract")
         _safe_extract_npm_tgz(tgz_path, extract_dir)
@@ -1826,10 +1220,7 @@ def _install_js_packs(data_dir, package_name, *, accept_license=None, which_fn=s
         )
     selected = list(JS_PACK_SPECS) if package_name == "all" else [package_name]
     npm_packages = [JS_PACK_SPECS[key]["npm_package"] for key in selected]
-    npm_bin = which_fn("npm")
-    # Never rely on Windows C: interop npm inside WSL when installing Linux runtimes
-    if os.name != "nt" and npm_bin and npm_bin.replace("\\", "/").lower().startswith("/mnt/c/"):
-        npm_bin = None
+    npm_bin = _which_non_wsl_c("npm", which_fn=which_fn)
 
     runtime_dir = _ensure_safe_dir(app_runtime_dir(data_dir))
     install_method = "npm"
@@ -1988,15 +1379,69 @@ def _target_lock(data_dir, target):
         tlock.release()
 
 
+def _normalize_install_target(target, package_name=None):
+    if target in LEGACY_TARGET_ALIASES:
+        replacement = LEGACY_TARGET_ALIASES[target]
+        raise StudioError(
+            410,
+            "deprecated_backend",
+            f"'{target}' has been replaced by the built-in native MIT engine '{replacement}'. No download is needed.",
+            target=target,
+            migrated_to=replacement,
+        )
+    if target in {"rocko_3d", "rocko_trailer"}:
+        raise StudioError(
+            400,
+            "builtin_engine",
+            f"'{target}' is a built-in native MIT engine and is ready immediately without installation.",
+            target=target,
+        )
+    if target in REMOVED_JS_PACKS or (target == "js_pack" and package_name in REMOVED_JS_PACKS):
+        removed = target if target in REMOVED_JS_PACKS else package_name
+        raise StudioError(
+            410,
+            "deprecated_backend",
+            f"JS pack '{removed}' has been removed from the install catalog. Use built-in native Rocko engines or three/playcanvas/phaser/rapier.",
+            target=removed,
+            migrated_to="rocko_3d" if removed == "gelatin" else "builtin",
+        )
+    if target in JS_PACK_SPECS:
+        return "js_pack", target
+    if target == "js_pack":
+        if package_name not in (*JS_PACK_SPECS, "all"):
+            raise invalid("package_name must be one of three, playcanvas, phaser, rapier, or all.")
+        return "js_pack", package_name
+    if target == "godot":
+        return "godot", None
+    raise invalid("target must be godot, js_pack, or a supported JS pack name (three, playcanvas, phaser, rapier).")
+
+
+def _normalize_remove_target(target, package_name=None):
+    if target in {"rocko_3d", "rocko_trailer"}:
+        raise StudioError(
+            400,
+            "cannot_remove_builtin",
+            f"'{target}' is a built-in native MIT engine and cannot be removed.",
+            target=target,
+        )
+    if target in {"raea", "raysynapse"}:
+        return target, None
+    if target in JS_PACK_SPECS or target in REMOVED_JS_PACKS:
+        return "js_pack", target
+    if target == "js_pack":
+        if package_name not in (*JS_PACK_SPECS, *REMOVED_JS_PACKS, "all"):
+            raise invalid("package_name must be one of three, playcanvas, phaser, rapier, or all.")
+        return "js_pack", package_name
+    if target == "godot":
+        return "godot", None
+    raise invalid("target must be godot, js_pack, a supported JS pack name, or legacy cleanup target (raea, raysynapse).")
+
+
 def install_bridge(data_dir, target, *, package_name=None, accept_license=None, force=False, which_fn=shutil.which):
-    norm_target, norm_pkg = _normalize_target(target, package_name)
+    norm_target, norm_pkg = _normalize_install_target(target, package_name)
     with _target_lock(data_dir, norm_target):
-        if norm_target == "raea":
-            return _install_raea(data_dir, accept_license=accept_license, force=bool(force))
         if norm_target == "godot":
             return _install_godot(data_dir, accept_license=accept_license, force=bool(force))
-        if norm_target == "raysynapse":
-            return _install_raysynapse(data_dir, accept_license=accept_license, force=bool(force))
         return _install_js_packs(data_dir, norm_pkg, accept_license=accept_license, which_fn=which_fn)
 
 
@@ -2016,18 +1461,37 @@ def _safe_rmtree(path):
 
 
 def remove_bridge(data_dir, target, *, package_name=None, which_fn=shutil.which):
-    norm_target, norm_pkg = _normalize_target(target, package_name)
+    norm_target, norm_pkg = _normalize_remove_target(target, package_name)
     with _target_lock(data_dir, norm_target):
         if norm_target == "raea":
             shared_dir = shared_runtimes_dir(data_dir)
-            raea_dir = shared_dir / "raea"
-            removed = _safe_rmtree(raea_dir)
+            runtime_dir = app_runtime_dir(data_dir)
+            raea_shared = shared_dir / "raea"
+            raea_app = runtime_dir / "raea"
+            removed_shared = _safe_rmtree(raea_shared)
+            removed_app = _safe_rmtree(raea_app)
+            removed = removed_shared or removed_app
             return {
                 "target": "raea",
                 "removed": removed,
                 "already_absent": not removed,
                 "shared": True,
-                "path": str(raea_dir),
+                "legacy_cleanup": True,
+                "migrated_to": "rocko_trailer",
+                "path": str(raea_shared if removed_shared or not removed_app else raea_app),
+            }
+        if norm_target == "raysynapse":
+            shared_dir = shared_runtimes_dir(data_dir)
+            sdk_dir = shared_dir / "raysynapse" / "sdk"
+            removed = _safe_rmtree(sdk_dir)
+            return {
+                "target": "raysynapse",
+                "removed": removed,
+                "already_absent": not removed,
+                "shared": True,
+                "legacy_cleanup": True,
+                "migrated_to": "rocko_3d",
+                "path": str(sdk_dir),
             }
         if norm_target == "godot":
             runtime_dir = app_runtime_dir(data_dir)
@@ -2040,21 +1504,14 @@ def remove_bridge(data_dir, target, *, package_name=None, which_fn=shutil.which)
                 "shared": False,
                 "path": str(godot_dir),
             }
-        if norm_target == "raysynapse":
-            shared_dir = shared_runtimes_dir(data_dir)
-            sdk_dir = shared_dir / "raysynapse" / "sdk"
-            removed = _safe_rmtree(sdk_dir)
-            return {
-                "target": "raysynapse",
-                "removed": removed,
-                "already_absent": not removed,
-                "shared": True,
-                "path": str(sdk_dir),
-            }
 
-        # JS packs removal
+        # JS packs removal (including safe cleanup of removed legacy packs if left on disk)
         runtime_dir = app_runtime_dir(data_dir)
         node_modules = runtime_dir / "node_modules"
+        legacy_candidates = {
+            "gelatin": ("@gelatin/engine", "gelatin"),
+            "rigby2d": ("@rigby2d/pixi-js", "rigby2d"),
+        }
         selected = list(JS_PACK_SPECS) if norm_pkg == "all" else [norm_pkg]
         removed_any = False
         if norm_pkg == "all":
@@ -2065,7 +1522,8 @@ def remove_bridge(data_dir, target, *, package_name=None, which_fn=shutil.which)
                     removed_any = True
         else:
             for key in selected:
-                for candidate in JS_PACK_SPECS[key]["candidates"]:
+                candidates = JS_PACK_SPECS[key]["candidates"] if key in JS_PACK_SPECS else legacy_candidates[key]
+                for candidate in candidates:
                     pkg_dir = node_modules / candidate
                     if _safe_rmtree(pkg_dir):
                         removed_any = True
@@ -2085,17 +1543,23 @@ def remove_bridge(data_dir, target, *, package_name=None, which_fn=shutil.which)
                     "packs": {k: status["packs"][k] for k in JS_PACK_SPECS if status["packs"][k]["ready"]},
                 },
             )
-        return {
+        result = {
             "target": "js_pack",
             "package_name": norm_pkg,
             "removed": removed_any,
             "already_absent": not removed_any,
             "shared": False,
             "path": str(node_modules),
-            "packs": {key: status["packs"][key] for key in selected},
+            "packs": {key: status["packs"][key] for key in selected if key in status["packs"]},
         }
+        if norm_pkg in REMOVED_JS_PACKS:
+            result["legacy_cleanup"] = True
+        return result
 
 
+# ---------------------------------------------------------------------------
+# Industry-Standard Godot 4 Generator
+# ---------------------------------------------------------------------------
 def generate_godot_files(project):
     """Build complete Godot 4 project files (project.godot, main.tscn, main.gd)."""
     is_3d = project["mode"] == "3d"
@@ -2139,21 +1603,28 @@ def generate_godot_files(project):
     }
 
 
-def _hex_to_linear_rgb(raw_hex):
+def _hex_to_rgb_bytes(raw_hex):
     text = str(raw_hex or "#38bdf8").strip().lstrip("#")
     if len(text) == 3:
         text = "".join(ch * 2 for ch in text)
     if len(text) != 6:
-        return [0.22, 0.74, 0.97]
+        return (56, 189, 248)
     try:
-        vals = [int(text[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
+        return (int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16))
     except ValueError:
-        return [0.22, 0.74, 0.97]
-    return [round(pow(c, 2.2), 4) for c in vals]
+        return (56, 189, 248)
 
 
-def generate_raysynapse_files(project):
-    """Build a self-contained RaySynapse WebGPU 3D starter workspace from a Game Studio project."""
+def _hex_to_linear_rgb(raw_hex):
+    r, g, b = _hex_to_rgb_bytes(raw_hex)
+    return [round(pow(c / 255.0, 2.2), 4) for c in (r, g, b)]
+
+
+# ---------------------------------------------------------------------------
+# Built-in Native MIT Engine: rocko_3d (WebGL2 Cook-Torrance PBR Exporter)
+# ---------------------------------------------------------------------------
+def generate_rocko_3d_files(project):
+    """Build a self-contained, strict-CSP, offline MIT WebGL2 PBR 3D game workspace."""
     scene = next(
         (s for s in project["scenes"] if s["id"] == project["active_scene"]),
         project["scenes"][0],
@@ -2162,7 +1633,6 @@ def generate_raysynapse_files(project):
     for idx, ent in enumerate(scene.get("entities", []), start=1):
         px, py, pz = xyz(ent.get("position", [0, 0, 0]))
         sx, sy, sz = xyz(ent.get("size", [32, 32, 32]))
-        # Scale Game Studio scene units (~40 units/m) into realistic RaySynapse metres.
         scale = 0.04 if project.get("mode") == "3d" else 0.025
         mw = max(0.35, round(abs(sx) * scale, 3))
         mh = max(0.25, round(abs(sy) * scale, 3))
@@ -2173,24 +1643,30 @@ def generate_raysynapse_files(project):
         kind = str(ent.get("kind", "prop"))
         shape = str(ent.get("shape", "box"))
         rgb = _hex_to_linear_rgb(ent.get("color", "#38bdf8"))
+        emissive = (
+            [round(rgb[0] * 1.4, 3), round(rgb[1] * 1.4, 3), round(rgb[2] * 1.4, 3)]
+            if kind in {"goal", "collectible"} or shape in {"portal", "booster"}
+            else [0.0, 0.0, 0.0]
+        )
         entities_payload.append(
             {
                 "id": str(ent.get("id", f"entity-{idx}")),
                 "name": str(ent.get("name", f"Entity {idx}")),
                 "kind": kind,
                 "shape": shape,
+                "color": str(ent.get("color", "#38bdf8")),
                 "position": [mx, my, mz],
                 "size": [mw, mh, md],
                 "base": [rgb[0], rgb[1], rgb[2], 1.0],
-                "emissive": [round(rgb[0] * 1.4, 3), round(rgb[1] * 1.4, 3), round(rgb[2] * 1.4, 3)]
-                if kind in {"goal", "collectible"} or shape in {"portal", "booster"}
-                else [0.0, 0.0, 0.0],
-                "metallic": 0.65 if shape in {"vehicle", "gate", "pillar"} else 0.15,
-                "roughness": 0.25 if kind in {"player", "goal", "collectible"} else 0.55,
+                "emissive": emissive,
+                "metallic": 0.68 if shape in {"vehicle", "gate", "pillar"} else 0.18,
+                "roughness": 0.24 if kind in {"player", "goal", "collectible"} else 0.52,
             }
         )
 
     scene_data = {
+        "engine": "rocko_3d",
+        "license": ROCKO_3D_LICENSE_ID,
         "projectId": project["project_id"],
         "projectName": project["name"],
         "mode": project["mode"],
@@ -2207,177 +1683,385 @@ def generate_raysynapse_files(project):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>{safe_title} — RaySynapse WebGPU</title>
-<style>
-html, body {{ margin: 0; height: 100%; background: #080d18; color: #e2e8f0; font: 14px/1.45 system-ui, sans-serif; overflow: hidden; }}
-canvas {{ display: block; width: 100%; height: 100%; touch-action: none; outline: 0; }}
-#hud {{ position: fixed; top: 14px; left: 16px; background: rgba(10, 16, 30, 0.78); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 10px; padding: 10px 14px; pointer-events: none; backdrop-filter: blur(8px); }}
-#hud h1 {{ margin: 0 0 2px; font-size: 15px; font-weight: 700; color: #f8fafc; }}
-#hud p {{ margin: 0; font-size: 12px; color: #94a3b8; }}
-#status {{ position: fixed; left: 16px; bottom: 16px; max-width: 34rem; background: rgba(10, 16, 30, 0.85); border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 8px; padding: 8px 12px; font-size: 12.5px; }}
-</style>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>{safe_title} — Rocko 3D (WebGL2 PBR)</title>
+<link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-<canvas tabindex="0" aria-label="RaySynapse WebGPU viewport"></canvas>
-<div id="hud"><h1>{safe_title}</h1><p>RaySynapse WebGPU · WASD/Arrows move player · Q/E orbit · R reset</p></div>
-<div id="status">Checking WebGPU support…</div>
+<canvas id="viewport" tabindex="0" aria-label="Rocko 3D WebGL2 PBR viewport"></canvas>
+<div id="hud">
+  <h1>{safe_title}</h1>
+  <p>Rocko 3D Native WebGL2 PBR · WASD/Arrows move · Q/E orbit · Drag camera · R reset</p>
+</div>
+<div id="status" role="status">Initializing Rocko 3D runtime...</div>
 <script type="module" src="./main.mjs"></script>
 </body>
 </html>
 """
 
-    main_mjs = """import { checkSupport, createRenderer, RaySynapseError } from './vendor/raysynapse/dist/index.js';
+    styles_css = """html, body {
+  margin: 0;
+  height: 100%;
+  background: #080d18;
+  color: #e2e8f0;
+  font: 14px/1.45 system-ui, sans-serif;
+  overflow: hidden;
+}
+canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  outline: 0;
+}
+#hud {
+  position: fixed;
+  top: 14px;
+  left: 16px;
+  background: rgba(10, 16, 30, 0.8);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 10px;
+  padding: 10px 14px;
+  pointer-events: none;
+}
+#hud h1 { margin: 0 0 2px; font-size: 15px; font-weight: 700; color: #f8fafc; }
+#hud p { margin: 0; font-size: 12px; color: #94a3b8; }
+#status {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  max-width: 34rem;
+  background: rgba(10, 16, 30, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 12.5px;
+}
+"""
 
-const canvas = document.querySelector('canvas');
-const statusEl = document.querySelector('#status');
-const setStatus = (text) => {
-  statusEl.textContent = text;
-};
+    # Self-contained MIT WebGL2 Cook-Torrance GGX PBR renderer with Canvas2D shaded fallback.
+    main_mjs = """// Rocko 3D — Native MIT WebGL2 Cook-Torrance GGX PBR Runtime (zero external dependencies)
+let canvas = document.getElementById('viewport');
+const statusEl = document.getElementById('status');
+const setStatus = (text) => { statusEl.textContent = text; };
+
+const VERT_SRC = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+uniform mat4 uViewProj;
+uniform mat4 uModel;
+out vec3 vWorldPos;
+out vec3 vNormal;
+void main() {
+  vec4 wp = uModel * vec4(aPos, 1.0);
+  vWorldPos = wp.xyz;
+  vNormal = mat3(uModel) * aNormal;
+  gl_Position = uViewProj * wp;
+}`;
+
+const FRAG_SRC = `#version 300 es
+precision highp float;
+in vec3 vWorldPos;
+in vec3 vNormal;
+uniform vec3 uCamPos;
+uniform vec3 uBaseColor;
+uniform vec3 uEmissive;
+uniform float uMetallic;
+uniform float uRoughness;
+out vec4 outColor;
+const float PI = 3.14159265359;
+float distGGX(vec3 N, vec3 H, float r) {
+  float a = r * r;
+  float a2 = a * a;
+  float ndh = max(dot(N, H), 0.0);
+  float d = (ndh * ndh * (a2 - 1.0) + 1.0);
+  return a2 / max(PI * d * d, 0.0001);
+}
+float geomSchlick(float ndv, float r) {
+  float k = ((r + 1.0) * (r + 1.0)) / 8.0;
+  return ndv / max(ndv * (1.0 - k) + k, 0.0001);
+}
+void main() {
+  vec3 N = normalize(vNormal);
+  vec3 V = normalize(uCamPos - vWorldPos);
+  vec3 L = normalize(vec3(0.55, 0.85, 0.42));
+  vec3 H = normalize(V + L);
+  float rough = clamp(uRoughness, 0.08, 1.0);
+  vec3 F0 = mix(vec3(0.04), uBaseColor, uMetallic);
+  float ndf = distGGX(N, H, rough);
+  float g = geomSchlick(max(dot(N, V), 0.0), rough) * geomSchlick(max(dot(N, L), 0.0), rough);
+  vec3 fres = F0 + (1.0 - F0) * pow(clamp(1.0 - max(dot(H, V), 0.0), 0.0, 1.0), 5.0);
+  vec3 spec = (ndf * g * fres) / max(4.0 * max(dot(N, V), 0.0) * max(dot(N, L), 0.0), 0.001);
+  vec3 kd = (vec3(1.0) - fres) * (1.0 - uMetallic);
+  float ndl = max(dot(N, L), 0.0);
+  vec3 keyLight = (kd * uBaseColor / PI + spec) * vec3(2.8, 2.6, 2.35) * ndl;
+  // Studio softbox IBL approximation
+  float sky = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+  vec3 ibl = mix(vec3(0.07, 0.09, 0.14), vec3(0.32, 0.46, 0.68), sky) * uBaseColor * (1.0 - 0.5 * uMetallic);
+  vec3 color = ibl + keyLight + uEmissive;
+  color = color / (color + vec3(1.0));
+  outColor = vec4(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)), 1.0);
+}`;
+
+function mat4Perspective(fov, aspect, near, far) {
+  const f = 1 / Math.tan(fov / 2);
+  const nf = 1 / (near - far);
+  return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0]);
+}
+
+function mat4LookAt(eye, center, up) {
+  const z = normalize([eye[0] - center[0], eye[1] - center[1], eye[2] - center[2]]);
+  const x = normalize(cross(up, z));
+  const y = cross(z, x);
+  return new Float32Array([
+    x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0,
+    -dot(x, eye), -dot(y, eye), -dot(z, eye), 1,
+  ]);
+}
+
+function mat4Mul(a, b) {
+  const out = new Float32Array(16);
+  for (let c = 0; c < 4; c += 1) {
+    for (let r = 0; r < 4; r += 1) {
+      out[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+    }
+  }
+  return out;
+}
+
+function mat4Model(pos, size, yaw) {
+  const c = Math.cos(yaw);
+  const s = Math.sin(yaw);
+  const [sx, sy, sz] = size;
+  return new Float32Array([
+    c * sx, 0, -s * sx, 0, 0, sy, 0, 0, s * sz, 0, c * sz, 0, pos[0], pos[1], pos[2], 1,
+  ]);
+}
+
+function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+function normalize(v) { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; }
+
+function unitBoxData() {
+  const faces = [
+    [[0, 0, 1], [[-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.5, 0.5, 0.5], [-0.5, 0.5, 0.5]]],
+    [[0, 0, -1], [[0.5, -0.5, -0.5], [-0.5, -0.5, -0.5], [-0.5, 0.5, -0.5], [0.5, 0.5, -0.5]]],
+    [[1, 0, 0], [[0.5, -0.5, 0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [0.5, 0.5, 0.5]]],
+    [[-1, 0, 0], [[-0.5, -0.5, -0.5], [-0.5, -0.5, 0.5], [-0.5, 0.5, 0.5], [-0.5, 0.5, -0.5]]],
+    [[0, 1, 0], [[-0.5, 0.5, 0.5], [0.5, 0.5, 0.5], [0.5, 0.5, -0.5], [-0.5, 0.5, -0.5]]],
+    [[0, -1, 0], [[-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, -0.5, 0.5], [-0.5, -0.5, 0.5]]],
+  ];
+  const data = [];
+  for (const [n, q] of faces) {
+    for (const i of [0, 1, 2, 0, 2, 3]) {
+      data.push(q[i][0], q[i][1], q[i][2], n[0], n[1], n[2]);
+    }
+  }
+  return new Float32Array(data);
+}
+
+function compile(gl, type, src) {
+  const sh = gl.createShader(type);
+  gl.shaderSource(sh, src);
+  gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh) || 'shader error');
+  return sh;
+}
+
+function replaceCanvasFor2D() {
+  const fresh = document.createElement('canvas');
+  fresh.id = canvas.id;
+  fresh.tabIndex = canvas.tabIndex;
+  fresh.setAttribute('aria-label', canvas.getAttribute('aria-label') || 'Rocko 3D viewport');
+  canvas.replaceWith(fresh);
+  canvas = fresh;
+  return fresh;
+}
+
+function runCanvas2DFallback(sceneData, entities, hadWebGLContext = false) {
+  const targetCanvas = hadWebGLContext ? replaceCanvasFor2D() : canvas;
+  const ctx = targetCanvas.getContext('2d');
+  if (!ctx) {
+    setStatus('Unable to initialize 2D or WebGL2 canvas context.');
+    return;
+  }
+  let yaw = 0.35;
+  let dist = 16;
+  const keys = new Set();
+  window.addEventListener('keydown', (e) => keys.add(e.code));
+  window.addEventListener('keyup', (e) => keys.delete(e.code));
+  setStatus(`Rocko 3D Canvas2D fallback active (${entities.length} entities).`);
+  const frame = () => {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(1, Math.floor(targetCanvas.clientWidth * dpr));
+    const h = Math.max(1, Math.floor(targetCanvas.clientHeight * dpr));
+    if (targetCanvas.width !== w || targetCanvas.height !== h) { targetCanvas.width = w; targetCanvas.height = h; }
+    if (keys.has('KeyQ')) yaw -= 0.02;
+    if (keys.has('KeyE')) yaw += 0.02;
+    ctx.fillStyle = '#080d18';
+    ctx.fillRect(0, 0, w, h);
+    const sorted = [...entities].sort((a, b) => a.pos[2] - b.pos[2]);
+    for (const item of sorted) {
+      const rx = item.pos[0] * Math.cos(yaw) - item.pos[2] * Math.sin(yaw);
+      const rz = item.pos[0] * Math.sin(yaw) + item.pos[2] * Math.cos(yaw);
+      const sc = (w * 0.6) / Math.max(3, dist + rz);
+      const sx = w * 0.5 + rx * sc;
+      const sy = h * 0.58 - item.pos[1] * sc;
+      const bw = Math.max(6, item.size[0] * sc);
+      const bh = Math.max(6, item.size[1] * sc);
+      ctx.fillStyle = item.color || '#38bdf8';
+      ctx.fillRect(sx - bw * 0.5, sy - bh * 0.5, bw, bh);
+      ctx.strokeStyle = 'rgba(248,250,252,0.35)';
+      ctx.strokeRect(sx - bw * 0.5, sy - bh * 0.5, bw, bh);
+    }
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
 
 async function start() {
-  const support = await checkSupport();
-  if (!support.ok) {
-    setStatus(`${support.title}: ${(support.steps || []).join(' ')}`);
+  const resp = await fetch('./scene-manifest.json');
+  const sceneData = await resp.json();
+  const entities = (sceneData.entities || []).map((e) => ({
+    ...e,
+    pos: [...(e.position || [0, 0.5, 0])],
+    size: [...(e.size || [1, 1, 1])],
+    yaw: 0,
+  }));
+  const player = entities.find((e) => e.kind === 'player') || null;
+  const gl = canvas.getContext('webgl2', { antialias: true });
+  if (!gl) { runCanvas2DFallback(sceneData, entities, false); return; }
+
+  let prog;
+  let vao;
+  try {
+    prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl, gl.VERTEX_SHADER, VERT_SRC));
+    gl.attachShader(prog, compile(gl, gl.FRAGMENT_SHADER, FRAG_SRC));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(prog) || 'program link failed');
+    }
+    vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, unitBoxData(), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+  } catch (_err) {
+    runCanvas2DFallback(sceneData, entities, true);
     return;
   }
 
-  setStatus('Loading RaySynapse WebGPU engine & shaders…');
-  const sceneResp = await fetch('./scene-manifest.json');
-  const sceneData = await sceneResp.json();
-
-  const renderer = await createRenderer({
-    canvas,
-    quality: 'medium',
-    lighting: { direction: [0.55, 0.85, 0.4], clear: [0.02, 0.04, 0.09, 1] },
-    onError: (err) => setStatus(`Renderer error: ${err.message}`),
-  });
-
-  // Reflective photometric arena ground
-  const floorModel = renderer.createShape('plane', {
-    width: 120,
-    height: 120,
-    material: { base: [0.04, 0.07, 0.13, 1], roughness: 0.34, metallic: 0.28 },
-  });
-  renderer.spawn(floorModel, { position: [0, 0, 0] });
-
-  renderer.addLight({ position: [5, 8, 6], intensity: [30, 25, 20], range: 36 });
-  renderer.addLight({ position: [-7, 6, -5], intensity: [14, 22, 34], range: 34 });
-
-  const spawned = [];
-  let playerObj = null;
-
-  for (const ent of sceneData.entities || []) {
-    const [w, h, d] = ent.size || [1, 1, 1];
-    const [px, py, pz] = ent.position || [0, h * 0.5, 0];
-    const material = {
-      base: ent.base || [0.22, 0.74, 0.97, 1],
-      emissive: ent.emissive || [0, 0, 0],
-      roughness: ent.roughness ?? 0.42,
-      metallic: ent.metallic ?? 0.25,
-    };
-
-    if (ent.shape === 'gate') {
-      const postW = Math.max(0.35, w * 0.12);
-      const beamH = Math.max(0.35, h * 0.14);
-      const postModel = renderer.createShape('box', { size: [postW, h, Math.max(0.4, d)], material });
-      const beamModel = renderer.createShape('box', {
-        size: [w, beamH, Math.max(0.45, d * 1.05)],
-        material: { ...material, emissive: [material.base[0] * 0.9, material.base[1] * 0.9, material.base[2] * 0.9] },
-      });
-      renderer.spawn(postModel, { position: [px - w * 0.5 + postW * 0.5, h * 0.5, pz] });
-      renderer.spawn(postModel, { position: [px + w * 0.5 - postW * 0.5, h * 0.5, pz] });
-      const topObj = renderer.spawn(beamModel, { position: [px, h - beamH * 0.5, pz] });
-      spawned.push({ ent, obj: topObj, baseY: h - beamH * 0.5 });
-      continue;
-    }
-
-    let model;
-    if (ent.shape === 'sphere') {
-      model = renderer.createShape('sphere', { radius: Math.max(w, h, d) * 0.5, material });
-    } else if (ent.shape === 'pillar' || ent.shape === 'cylinder') {
-      const rad = Math.max(w, d) * 0.45;
-      model = renderer.createShape('cylinder', { top: rad, bottom: rad, height: h, material });
-    } else if (ent.shape === 'pyramid' || ent.shape === 'cone') {
-      model = renderer.createShape('cone', { radius: Math.max(w, d) * 0.5, height: h, material });
-    } else if (ent.shape === 'portal' || ent.shape === 'torus') {
-      model = renderer.createShape('torus', { radius: Math.max(w, h) * 0.42, material });
-    } else {
-      model = renderer.createShape('box', { size: [w, h, d], material });
-    }
-    const obj = renderer.spawn(model, { position: [px, py, pz] });
-    spawned.push({ ent, obj, baseY: py });
-    if (ent.kind === 'player' && !playerObj) {
-      playerObj = obj;
-    }
-  }
+  const uVP = gl.getUniformLocation(prog, 'uViewProj');
+  const uModel = gl.getUniformLocation(prog, 'uModel');
+  const uCam = gl.getUniformLocation(prog, 'uCamPos');
+  const uBase = gl.getUniformLocation(prog, 'uBaseColor');
+  const uEmissive = gl.getUniformLocation(prog, 'uEmissive');
+  const uMetal = gl.getUniformLocation(prog, 'uMetallic');
+  const uRough = gl.getUniformLocation(prog, 'uRoughness');
 
   const keys = new Set();
+  let yaw = 0.35;
+  let pitch = 0.38;
+  let dist = 16;
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
   window.addEventListener('keydown', (e) => {
     keys.add(e.code);
-    if (e.code === 'KeyR') orbitYaw = 0.28;
+    if (e.code === 'KeyR') { yaw = 0.35; pitch = 0.38; dist = 16; }
   });
   window.addEventListener('keyup', (e) => keys.delete(e.code));
-
-  let orbitYaw = 0.28;
-  let elapsed = 0;
-  renderer.start((dt) => {
-    elapsed += dt;
-    if (keys.has('KeyQ')) orbitYaw -= dt * 1.4;
-    if (keys.has('KeyE')) orbitYaw += dt * 1.4;
-
-    if (playerObj) {
-      const moveX = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
-      const moveZ = (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) - (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0);
-      const speed = 5.5 * dt;
-      playerObj.position = [
-        playerObj.position.x + moveX * speed,
-        playerObj.position.y,
-        playerObj.position.z + moveZ * speed,
-      ];
-    }
-
-    for (const item of spawned) {
-      if (item.ent.kind === 'collectible' || item.ent.shape === 'portal') {
-        item.obj.rotation.setAxisAngle([0, 1, 0], elapsed * 1.2);
-      }
-    }
-
-    const focus = playerObj ? [playerObj.position.x, playerObj.position.y + 1.0, playerObj.position.z - 2.5] : [0, 1.5, 0];
-    const dist = 15.5;
-    renderer.camera.position = [
-      focus[0] + Math.sin(orbitYaw) * dist,
-      focus[1] + 5.6,
-      focus[2] + Math.cos(orbitYaw) * dist,
-    ];
-    renderer.camera.target = focus;
+  canvas.addEventListener('pointerdown', (e) => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
+  window.addEventListener('pointerup', () => { dragging = false; });
+  window.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    yaw -= (e.clientX - lastX) * 0.008;
+    pitch = Math.max(0.12, Math.min(1.25, pitch + (e.clientY - lastY) * 0.006));
+    lastX = e.clientX; lastY = e.clientY;
   });
+  canvas.addEventListener('wheel', (e) => { dist = Math.max(6, Math.min(48, dist + e.deltaY * 0.012)); }, { passive: true });
 
-  await renderer.ready;
-  setStatus(`RaySynapse WebGPU running (${spawned.length} entities · ${renderer.stats.quality} tier).`);
+  gl.enable(gl.DEPTH_TEST);
+  gl.clearColor(0.03, 0.05, 0.1, 1);
+  let lastT = performance.now();
+  setStatus(`Rocko 3D WebGL2 PBR running (${entities.length} entities · zero external deps).`);
+
+  const tick = (now) => {
+    const dt = Math.min(0.05, (now - lastT) / 1000);
+    lastT = now;
+    if (keys.has('KeyQ')) yaw -= dt * 1.4;
+    if (keys.has('KeyE')) yaw += dt * 1.4;
+    if (player) {
+      const mx = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+      const mz = (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) - (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0);
+      player.pos[0] += mx * 6 * dt;
+      player.pos[2] += mz * 6 * dt;
+    }
+    for (const item of entities) {
+      if (item.kind === 'collectible' || item.shape === 'portal') item.yaw += dt * 1.25;
+    }
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    gl.viewport(0, 0, w, h);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(prog);
+    gl.bindVertexArray(vao);
+
+    const target = player ? [player.pos[0], player.pos[1] + 0.8, player.pos[2] - 1.5] : [0, 1.5, 0];
+    const eye = [
+      target[0] + Math.sin(yaw) * Math.cos(pitch) * dist,
+      target[1] + Math.sin(pitch) * dist,
+      target[2] + Math.cos(yaw) * Math.cos(pitch) * dist,
+    ];
+    const vp = mat4Mul(mat4Perspective(Math.PI / 3.4, w / h, 0.2, 200), mat4LookAt(eye, target, [0, 1, 0]));
+    gl.uniformMatrix4fv(uVP, false, vp);
+    gl.uniform3fv(uCam, eye);
+
+    // Turntable studio floor
+    gl.uniformMatrix4fv(uModel, false, mat4Model([0, -0.1, 0], [80, 0.2, 80], 0));
+    gl.uniform3f(uBase, 0.05, 0.08, 0.14);
+    gl.uniform3f(uEmissive, 0, 0, 0);
+    gl.uniform1f(uMetal, 0.22);
+    gl.uniform1f(uRough, 0.42);
+    gl.drawArrays(gl.TRIANGLES, 0, 36);
+
+    for (const item of entities) {
+      gl.uniformMatrix4fv(uModel, false, mat4Model(item.pos, item.size, item.yaw));
+      const b = item.base || [0.22, 0.74, 0.97, 1];
+      const em = item.emissive || [0, 0, 0];
+      gl.uniform3f(uBase, b[0], b[1], b[2]);
+      gl.uniform3f(uEmissive, em[0], em[1], em[2]);
+      gl.uniform1f(uMetal, item.metallic ?? 0.25);
+      gl.uniform1f(uRough, item.roughness ?? 0.45);
+      gl.drawArrays(gl.TRIANGLES, 0, 36);
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
 }
 
-start().catch((err) => {
-  setStatus(`Startup failed: ${err instanceof RaySynapseError ? err.message : String(err)}`);
-});
+start().catch((err) => setStatus(`Startup failed: ${String(err)}`));
 """
 
     serve_py = """#!/usr/bin/env python3
-\"\"\"Zero-dependency loopback HTTP server mounting the shared RaySynapse SDK without copying bytes.\"\"\"
+\"\"\"Zero-dependency loopback HTTP server for Rocko 3D WebGL2 PBR exports.\"\"\"
 import http.server
 import mimetypes
-import os
 import sys
-import urllib.parse
 from pathlib import Path
 
 mimetypes.add_type("text/javascript; charset=utf-8", ".mjs")
 mimetypes.add_type("text/javascript; charset=utf-8", ".js")
-mimetypes.add_type("application/wasm", ".wasm")
-mimetypes.add_type("model/gltf-binary", ".glb")
-
 ROOT = Path(__file__).resolve().parent
-SDK_ENV = os.environ.get("RAYSYNAPSE_SDK_DIR") or __RAYSYNAPSE_SDK_DIR__
-SDK_DIR = Path(SDK_ENV).resolve() if SDK_ENV else (ROOT / "vendor" / "raysynapse").resolve()
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -2388,231 +2072,394 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         super().end_headers()
 
-    def do_GET(self):
-        path_only = urllib.parse.urlsplit(self.path).path
-        if path_only == "/favicon.ico":
-            self.send_response(204)
-            self.end_headers()
-            return
-        super().do_GET()
-
-    def translate_path(self, path):
-        clean = urllib.parse.unquote(urllib.parse.urlsplit(path).path)
-        prefix = "/vendor/raysynapse/"
-        if clean.startswith(prefix):
-            rel = clean[len(prefix):].lstrip("/")
-            candidate = (SDK_DIR / rel).resolve()
-            if candidate == SDK_DIR or candidate.is_relative_to(SDK_DIR):
-                return str(candidate)
-            return str(ROOT / "__blocked__")
-        return super().translate_path(path)
-
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
     handler = lambda *a, **kw: Handler(*a, directory=str(ROOT), **kw)
     with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as httpd:
-        print(f"Serving RaySynapse export at http://127.0.0.1:{httpd.server_address[1]}/ (SDK: {SDK_DIR})")
+        print(f"Serving Rocko 3D export at http://127.0.0.1:{httpd.server_address[1]}/")
         httpd.serve_forever()
 """
 
     pkg_json = json.dumps(
         {
-            "name": re.sub(r"[^a-z0-9-]+", "-", project["project_id"].lower()).strip("-") or "rocko-raysynapse-game",
+            "name": re.sub(r"[^a-z0-9-]+", "-", project["project_id"].lower()).strip("-") or "rocko-3d-game",
             "version": "0.1.0",
             "private": True,
             "type": "module",
+            "license": "MIT",
             "scripts": {"serve": "python3 serve.py 8080"},
         },
         indent=2,
     ) + "\n"
 
     readme = (
-        f"# {project['name']} — RaySynapse WebGPU Export\n\n"
-        "Generated by **Rocko Game Studio** using the MIT-licensed **RaySynapse** WebGPU WASM engine (`georgevibing/raysynapse`).\n\n"
-        "## Play Locally (No Node.js Required)\n\n"
+        f"# {project['name']} — Rocko 3D (Native MIT WebGL2 PBR)\n\n"
+        "Generated by **Rocko Game Studio** using the built-in MIT-licensed **Rocko 3D** WebGL2 Cook-Torrance GGX PBR runtime (zero external dependencies, strict CSP, Canvas2D fallback).\n\n"
+        "## Play Locally (Zero Node.js Required)\n\n"
         "```bash\npython3 serve.py 8080\n```\n\n"
-        "Then open `http://127.0.0.1:8080/` in Chromium, Chrome, or Edge with hardware WebGPU enabled.\n"
+        "Then open `http://127.0.0.1:8080/` in any modern browser.\n"
     )
 
     return {
         "index.html": index_html,
+        "styles.css": styles_css,
         "main.mjs": main_mjs,
         "scene-manifest.json": scene_json + "\n",
-        "serve.py": serve_py.replace("__RAYSYNAPSE_SDK_DIR__", "None"),
+        "serve.py": serve_py,
         "package.json": pkg_json,
         "README.md": readme,
     }
 
 
-def _copy_tree_no_symlinks(src_dir, dst_dir):
-    """Safely copy regular files from src_dir into dst_dir without following symlinks."""
-    src_root = validate_runtime_dir(src_dir)
-    dst_root = _ensure_safe_dir(dst_dir)
-    copied = []
-    for current, dirnames, filenames in os.walk(src_root, followlinks=False):
-        cur_path = Path(current)
-        dirnames[:] = [d for d in sorted(dirnames) if not (cur_path / d).is_symlink()]
-        rel_dir = cur_path.relative_to(src_root)
-        target_dir = dst_root / rel_dir
-        target_dir.mkdir(parents=True, exist_ok=True)
-        for fname in sorted(filenames):
-            src_file = cur_path / fname
-            if src_file.is_symlink() or not src_file.is_file():
-                continue
-            dst_file = target_dir / fname
-            shutil.copy2(src_file, dst_file)
-            copied.append(str(dst_file))
-    return copied
+# ---------------------------------------------------------------------------
+# Built-in Native MIT Engine: rocko_trailer (Deterministic PNG + FFmpeg)
+# ---------------------------------------------------------------------------
+_FONT_5X7 = {
+    "A": (0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
+    "B": (0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E),
+    "C": (0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E),
+    "D": (0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C),
+    "E": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F),
+    "F": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10),
+    "G": (0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F),
+    "H": (0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
+    "I": (0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E),
+    "J": (0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C),
+    "K": (0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11),
+    "L": (0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F),
+    "M": (0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11),
+    "N": (0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11),
+    "O": (0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
+    "P": (0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10),
+    "Q": (0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D),
+    "R": (0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11),
+    "S": (0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E),
+    "T": (0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04),
+    "U": (0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
+    "V": (0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04),
+    "W": (0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11),
+    "X": (0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11),
+    "Y": (0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04),
+    "Z": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F),
+    "0": (0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E),
+    "1": (0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E),
+    "2": (0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F),
+    "3": (0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E),
+    "4": (0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02),
+    "5": (0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E),
+    "6": (0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E),
+    "7": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08),
+    "8": (0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E),
+    "9": (0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C),
+    "-": (0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00),
+    ".": (0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C),
+    ":": (0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00),
+    "/": (0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10),
+    " ": (0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00),
+}
 
 
-def generate_raea_tsx(project, *, fps=30, duration_frames=90):
-    """Generate a runnable Raea React/TSX 2D/3D game scene composition (edit.tsx)."""
+def _png_chunk(tag, data):
+    crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+
+def _encode_png_rgb(width, height, rgb_bytes):
+    stride = width * 3
+    rows = bytearray((stride + 1) * height)
+    for y in range(height):
+        src = y * stride
+        dst = y * (stride + 1)
+        rows[dst] = 0
+        rows[dst + 1 : dst + 1 + stride] = rgb_bytes[src : src + stride]
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    idat = zlib.compress(bytes(rows), level=1)
+    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b"")
+
+
+def _fill_rect(buf, w, h, x0, y0, x1, y1, color):
+    rx0 = max(0, min(w, int(x0)))
+    rx1 = max(0, min(w, int(x1)))
+    ry0 = max(0, min(h, int(y0)))
+    ry1 = max(0, min(h, int(y1)))
+    if rx1 <= rx0 or ry1 <= ry0:
+        return
+    span = bytes(color) * (rx1 - rx0)
+    row_len = (rx1 - rx0) * 3
+    for y in range(ry0, ry1):
+        start = (y * w + rx0) * 3
+        buf[start : start + row_len] = span
+
+
+def _draw_text(buf, w, h, text, x, y, color, scale=2):
+    cursor_x = int(x)
+    for ch in str(text).upper()[:36]:
+        glyph = _FONT_5X7.get(ch, _FONT_5X7[" "])
+        for row_idx, bits in enumerate(glyph):
+            for col_idx in range(5):
+                if bits & (1 << (4 - col_idx)):
+                    _fill_rect(
+                        buf,
+                        w,
+                        h,
+                        cursor_x + col_idx * scale,
+                        y + row_idx * scale,
+                        cursor_x + (col_idx + 1) * scale,
+                        y + (row_idx + 1) * scale,
+                        color,
+                    )
+        cursor_x += 6 * scale
+
+
+def _render_trailer_frame_rgb(project, scene, frame_idx, total_frames, width, height):
+    t = frame_idx / max(1, total_frames - 1)
+    buf = bytearray(width * height * 3)
+    # Smooth gradient slate background
+    for y in range(height):
+        gy = y / max(1, height - 1)
+        r = int(8 + 18 * gy + 8 * math.sin(t * math.pi))
+        g = int(14 + 22 * gy)
+        b = int(30 + 38 * gy)
+        row = bytes((r, g, b)) * width
+        off = y * width * 3
+        buf[off : off + width * 3] = row
+
+    # Accent header bar and footer progress bar
+    _fill_rect(buf, width, height, 0, 0, width, 6, (56, 189, 248))
+    _fill_rect(buf, width, height, 0, height - 8, int(width * max(0.03, t)), height, (52, 211, 153))
+
+    # Mini-map / level entity viewport card
+    map_x0 = 24
+    map_y0 = 62
+    map_x1 = width - 24
+    map_y1 = height - 48
+    _fill_rect(buf, width, height, map_x0, map_y0, map_x1, map_y1, (11, 18, 34))
+    _fill_rect(buf, width, height, map_x0, map_y0, map_x1, map_y0 + 2, (51, 65, 85))
+    _fill_rect(buf, width, height, map_x0, map_y1 - 2, map_x1, map_y1, (51, 65, 85))
+    _fill_rect(buf, width, height, map_x0, map_y0, map_x0 + 2, map_y1, (51, 65, 85))
+    _fill_rect(buf, width, height, map_x1 - 2, map_y0, map_x1, map_y1, (51, 65, 85))
+
+    mw = map_x1 - map_x0 - 16
+    mh = map_y1 - map_y0 - 16
+    is_3d = project.get("mode") == "3d"
+    sw = max(1.0, float(scene.get("width", 800)))
+    sh = max(1.0, float(scene.get("height", 450)))
+    for idx, ent in enumerate(scene.get("entities", [])):
+        px, py, pz = xyz(ent.get("position", [0, 0, 0]))
+        sx, sy, _ = xyz(ent.get("size", [32, 32, 32]))
+        if is_3d:
+            nx = (px + 260.0) / 520.0
+            nz = (pz + 260.0) / 520.0
+            cx = map_x0 + 8 + nx * mw + math.sin(t * math.tau + idx) * 4.0
+            cy = map_y0 + 8 + nz * mh
+        else:
+            cx = map_x0 + 8 + (px / sw) * mw + math.sin(t * math.tau + idx) * 2.5
+            cy = map_y0 + 8 + (py / sh) * mh
+        ew = max(8, min(56, sx * (mw / sw) * 1.15))
+        eh = max(8, min(40, sy * (mh / sh) * 1.15))
+        col = _hex_to_rgb_bytes(ent.get("color", "#38bdf8"))
+        _fill_rect(buf, width, height, cx - ew * 0.5, cy - eh * 0.5, cx + ew * 0.5, cy + eh * 0.5, col)
+
+    # Title / Beat slate text
+    beat_label = "TITLE" if t < 0.25 else ("GAMEPLAY" if t < 0.65 else ("ACTION" if t < 0.85 else "PLAY NOW"))
+    _draw_text(buf, width, height, project["name"][:24], 24, 22, (248, 250, 252), scale=2)
+    _draw_text(buf, width, height, f"{project['mode'].upper()}  {beat_label}", 24, 44, (56, 189, 248), scale=1)
+    _draw_text(buf, width, height, f"ROCKO TRAILER  F{frame_idx + 1}/{total_frames}", 24, height - 30, (148, 163, 184), scale=1)
+    return bytes(buf)
+
+
+def build_trailer_storyboard(project, *, fps=30, duration_frames=90):
+    """Build deterministic trailer beat metadata matching actual rendered frame counts."""
     scene = next(
         (s for s in project["scenes"] if s["id"] == project["active_scene"]),
         project["scenes"][0],
     )
-    width = max(320, min(1920, int(round(scene.get("width", 800)))))
-    height = max(240, min(1080, int(round(scene.get("height", 450)))))
-    comp_id = re.sub(r"[^A-Za-z0-9_-]+", "-", project["project_id"]).strip("-") or "game-scene"
-    entities_payload = [
-        {
-            "id": str(ent.get("id", f"entity-{idx}")),
-            "name": str(ent.get("name", f"Entity {idx}")),
-            "kind": str(ent.get("kind", "prop")),
-            "color": str(ent.get("color", "#38bdf8")),
-            "position": xyz(ent.get("position", [0, 0, 0])),
-            "velocity": xyz(ent.get("velocity", [0, 0, 0])),
-            "size": xyz(ent.get("size", [32, 32, 32])),
-        }
-        for idx, ent in enumerate(scene.get("entities", []), start=1)
-    ]
-    scene_data = {
-        "projectId": project["project_id"],
-        "projectName": project["name"],
+    requested = max(1, min(3600, int(duration_frames)))
+    rendered = max(4, min(requested, 60))
+    return {
+        "engine": "rocko_trailer",
+        "license": ROCKO_TRAILER_LICENSE_ID,
+        "project_id": project["project_id"],
+        "project_name": project["name"],
         "mode": project["mode"],
-        "gameplay": project.get("gameplay", "platformer"),
-        "sceneId": scene["id"],
-        "sceneName": scene["name"],
-        "width": width,
-        "height": height,
-        "entities": entities_payload,
+        "scene_id": scene["id"],
+        "scene_name": scene["name"],
+        "entity_count": len(scene.get("entities", [])),
+        "fps": int(fps),
+        "requested_frames": requested,
+        "duration_frames": rendered,
+        "duration_seconds": round(rendered / max(1, int(fps)), 2),
+        "beats": [
+            {"id": "title", "label": "Title Slate", "start_frame": 0, "end_frame": max(1, rendered // 4)},
+            {"id": "intro", "label": "World Preview", "start_frame": rendered // 4, "end_frame": max(2, (rendered * 2) // 3)},
+            {"id": "action", "label": "Entity Action", "start_frame": (rendered * 2) // 3, "end_frame": max(3, (rendered * 5) // 6)},
+            {"id": "cta", "label": "Play Now Finale", "start_frame": (rendered * 5) // 6, "end_frame": rendered},
+        ],
     }
-    scene_json = json.dumps(scene_data, indent=2, ensure_ascii=False)
-    return f"""import {{ AbsoluteFill, Composition, interpolate, registerRoot, useCurrentFrame }} from "raea";
-
-interface SceneEntity {{
-  id: string;
-  name: string;
-  kind: string;
-  color: string;
-  position: [number, number, number];
-  velocity: [number, number, number];
-  size: [number, number, number];
-}}
-
-interface ScenePayload {{
-  projectId: string;
-  projectName: string;
-  mode: string;
-  gameplay: string;
-  sceneId: string;
-  sceneName: string;
-  width: number;
-  height: number;
-  entities: SceneEntity[];
-}}
-
-const SCENE_DATA: ScenePayload = {scene_json};
-
-function projectPoint(pos: readonly [number, number, number], is3D: boolean): [number, number, number] {{
-  if (!is3D) {{
-    return [pos[0], pos[1], 1];
-  }}
-  const scale = 480 / Math.max(120, 640 + pos[2]);
-  const sx = SCENE_DATA.width / 2 + pos[0] * scale;
-  const sy = SCENE_DATA.height * 0.63 + (-pos[1] + pos[2] * 0.35) * scale;
-  return [sx, sy, scale];
-}}
-
-function GameScenePreview() {{
-  const frame = useCurrentFrame();
-  const t = frame / {fps};
-  const is3D = SCENE_DATA.mode === "3d";
-  const hudOpacity = interpolate(frame, [0, 12], [0, 1], {{
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-  }});
-
-  return (
-    <AbsoluteFill
-      style={{{{
-        background: "linear-gradient(180deg, #0b1120 0%, #111827 100%)",
-        color: "#f8fafc",
-        fontFamily: "DejaVu Sans, sans-serif",
-        overflow: "hidden",
-      }}}}
-    >
-      {{SCENE_DATA.entities.map((ent: SceneEntity, idx: number) => {{
-        const animatedPos: [number, number, number] = [
-          ent.position[0] + ent.velocity[0] * t,
-          ent.position[1] + ent.velocity[1] * t + Math.sin(t * 2.5 + idx) * (ent.kind === "collectible" ? 6 : 0),
-          ent.position[2] + ent.velocity[2] * t,
-        ];
-        const [x, y, scale] = projectPoint(animatedPos, is3D);
-        const w = Math.max(8, ent.size[0] * scale);
-        const h = Math.max(8, ent.size[1] * scale);
-        return (
-          <div
-            key={{ent.id}}
-            style={{{{
-              position: "absolute",
-              left: x - w / 2,
-              top: y - h / 2,
-              width: w,
-              height: h,
-              backgroundColor: ent.color,
-              borderRadius: ent.kind === "enemy" || ent.kind === "goal" ? "50%" : "6px",
-              border: "2px solid rgba(248, 250, 252, 0.45)",
-              boxShadow: "0 6px 18px rgba(0, 0, 0, 0.4)",
-            }}}}
-          />
-        );
-      }})}}
-      <div
-        style={{{{
-          position: "absolute",
-          top: Math.max(64, Math.round(SCENE_DATA.height * 0.14)),
-          left: Math.max(64, Math.round(SCENE_DATA.width * 0.08)),
-          padding: "10px 18px",
-          borderRadius: 10,
-          backgroundColor: "rgba(15, 23, 42, 0.86)",
-          border: "1px solid rgba(148, 163, 184, 0.4)",
-          opacity: hudOpacity,
-          fontSize: Math.max(24, Math.round(SCENE_DATA.height * 0.055)),
-          fontWeight: 700,
-          lineHeight: 1.25,
-        }}}}
-      >
-        {{SCENE_DATA.projectName}} · {{SCENE_DATA.mode.toUpperCase()}}
-      </div>
-    </AbsoluteFill>
-  );
-}}
-
-registerRoot(() => (
-  <Composition
-    id={json.dumps(comp_id)}
-    component={{GameScenePreview}}
-    width={{{width}}}
-    height={{{height}}}
-    fps={{{fps}}}
-    durationInFrames={{{duration_frames}}}
-  />
-));
-"""
 
 
+def _compose_storyboard_sheet_png(tile_rgbs, tile_w, tile_h):
+    sheet_w = tile_w * 2
+    sheet_h = tile_h * 2
+    sheet = bytearray(sheet_w * sheet_h * 3)
+    for idx, rgb in enumerate(tile_rgbs[:4]):
+        tx = (idx % 2) * tile_w
+        ty = (idx // 2) * tile_h
+        for row in range(tile_h):
+            src_off = row * tile_w * 3
+            dst_off = ((ty + row) * sheet_w + tx) * 3
+            sheet[dst_off : dst_off + tile_w * 3] = rgb[src_off : src_off + tile_w * 3]
+    return _encode_png_rgb(sheet_w, sheet_h, bytes(sheet))
+
+
+def _render_rocko_trailer(export_dir, project, *, action, output_file, fps, duration_frames, env, which_fn):
+    storyboard = build_trailer_storyboard(project, fps=fps, duration_frames=duration_frames)
+    _write_export_marker(export_dir, "rocko_trailer", project["project_id"])
+    sb_json_path = export_dir / "storyboard.json"
+    _write_json_atomic(sb_json_path, storyboard)
+    written = [str(sb_json_path)]
+
+    if action == "check":
+        return {
+            "project_id": project["project_id"],
+            "revision": project["revision"],
+            "target": "rocko_trailer",
+            "action": "check",
+            "success": True,
+            "returncode": 0,
+            "command": ["builtin://rocko_trailer", "check"],
+            "binary_path": "builtin://rocko_trailer",
+            "workspace_dir": str(export_dir),
+            "entry_path": str(sb_json_path),
+            "files": written,
+            "stdout": f"rocko_trailer storyboard validated ({storyboard['duration_frames']} frames @ {fps} fps).",
+            "stderr": "",
+        }
+
+    scene = next(
+        (s for s in project["scenes"] if s["id"] == project["active_scene"]),
+        project["scenes"][0],
+    )
+    frame_w, frame_h = 320, 180
+    render_count = storyboard["duration_frames"]
+    frames_dir = _ensure_safe_dir(export_dir / "frames")
+    assert_no_symlinks(frames_dir)
+    for old_frame in frames_dir.glob("frame_*.png"):
+        if not old_frame.is_symlink() and old_frame.is_file():
+            old_frame.unlink()
+    key_indices = [
+        0,
+        max(0, render_count // 3),
+        max(0, (render_count * 2) // 3),
+        max(0, render_count - 1),
+    ]
+    key_rgbs = []
+    for idx in range(render_count):
+        rgb = _render_trailer_frame_rgb(project, scene, idx, render_count, frame_w, frame_h)
+        if idx in key_indices and len(key_rgbs) < 4:
+            key_rgbs.append(rgb)
+        frame_path = frames_dir / f"frame_{idx:04d}.png"
+        assert_no_symlinks(frame_path)
+        frame_path.write_bytes(_encode_png_rgb(frame_w, frame_h, rgb))
+    while len(key_rgbs) < 4:
+        key_rgbs.append(key_rgbs[-1])
+
+    sheet_path = export_dir / "storyboard.png"
+    assert_no_symlinks(sheet_path)
+    sheet_path.write_bytes(_compose_storyboard_sheet_png(key_rgbs, frame_w, frame_h))
+    written.append(str(sheet_path))
+
+    out_name = output_file or "trailer.mp4"
+    if not isinstance(out_name, str) or not OUTPUT_FILE_RE.fullmatch(out_name):
+        raise invalid("output_file must be a safe filename ending in .mp4, .mov, .webm, or .png.")
+    ext = Path(out_name).suffix.lower()
+    ffmpeg_bin = _resolve_ffmpeg_binary(which_fn=which_fn)
+
+    stdout_lines = [f"Rendered {render_count} deterministic PNG frames and storyboard.png."]
+    stderr_lines = []
+    encoder = "stdlib_png_storyboard"
+    out_path = sheet_path
+    cmd = ["builtin://rocko_trailer", "storyboard"]
+    rc = 0
+    fallback_reason = None
+
+    if ext in {".mp4", ".webm", ".mov"} and ffmpeg_bin:
+        target_video = export_dir / out_name
+        assert_no_symlinks(target_video)
+        if ext == ".webm":
+            ff_cmd = [
+                ffmpeg_bin, "-y", "-framerate", str(fps),
+                "-i", str(frames_dir / "frame_%04d.png"),
+                "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", str(target_video),
+            ]
+        else:
+            ff_cmd = [
+                ffmpeg_bin, "-y", "-framerate", str(fps),
+                "-i", str(frames_dir / "frame_%04d.png"),
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(target_video),
+            ]
+        try:
+            proc = _run_subprocess(ff_cmd, cwd=export_dir, env=env, timeout=120)
+            cmd = proc["command"]
+            rc = proc["returncode"]
+            if proc["stdout"]:
+                stdout_lines.append(proc["stdout"])
+            if proc["stderr"]:
+                stderr_lines.append(proc["stderr"])
+            if rc == 0 and target_video.is_file():
+                encoder = "ffmpeg"
+                out_path = target_video
+                written.append(str(target_video))
+            else:
+                fallback_reason = "ffmpeg_encode_failed"
+                rc = 0
+                stdout_lines.append("FFmpeg encoding unavailable for codec; fell back to storyboard.png.")
+        except StudioError as err:
+            fallback_reason = err.info.get("code", "ffmpeg_failed")
+            stderr_lines.append(str(err))
+            stdout_lines.append("FFmpeg invocation failed; fell back to storyboard.png.")
+    elif ext in {".mp4", ".webm", ".mov"}:
+        fallback_reason = "ffmpeg_not_found"
+        stdout_lines.append("FFmpeg not installed; produced deterministic PNG frames and storyboard.png fallback.")
+    elif ext == ".png" and out_name != "storyboard.png":
+        target_png = export_dir / out_name
+        assert_no_symlinks(target_png)
+        shutil.copy2(sheet_path, target_png)
+        out_path = target_png
+        written.append(str(target_png))
+
+    output_exists = out_path.is_file() and not out_path.is_symlink()
+    result = {
+        "project_id": project["project_id"],
+        "revision": project["revision"],
+        "target": "rocko_trailer",
+        "action": action,
+        "success": rc == 0 and output_exists,
+        "returncode": rc,
+        "command": cmd,
+        "binary_path": ffmpeg_bin if encoder == "ffmpeg" else "builtin://rocko_trailer",
+        "workspace_dir": str(export_dir),
+        "entry_path": str(sb_json_path),
+        "output_path": str(out_path),
+        "output_exists": output_exists,
+        "output_size_bytes": out_path.stat().st_size if output_exists else 0,
+        "output_sha256": _file_sha256(out_path) if output_exists else "",
+        "encoder": encoder,
+        "output_format": out_path.suffix.lstrip(".").lower(),
+        "frame_count": render_count,
+        "files": written,
+        "stdout": "\n".join(stdout_lines),
+        "stderr": "\n".join(stderr_lines),
+    }
+    if fallback_reason:
+        result["fallback_reason"] = fallback_reason
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Export Directory Guard & Bridge Runner
+# ---------------------------------------------------------------------------
 def _has_export_marker(export_dir, target):
     marker_path = export_dir / EXPORT_MARKER_NAME
     try:
@@ -2698,13 +2545,18 @@ def run_bridge(
     which_fn=shutil.which,
 ):
     """Write real workspace files for target engine and execute it live."""
-    if target not in {"raea", "godot", "raysynapse"}:
-        raise invalid("bridge_run target must be raea, godot, or raysynapse.")
-    with _target_lock(data_dir, target):
-        return _run_bridge_unlocked(
+    migrated_from = None
+    canonical = target
+    if target in LEGACY_TARGET_ALIASES:
+        migrated_from = target
+        canonical = LEGACY_TARGET_ALIASES[target]
+    if canonical not in {"rocko_3d", "rocko_trailer", "godot"}:
+        raise invalid("bridge_run target must be rocko_3d, rocko_trailer, or godot (legacy aliases: raysynapse, raea).")
+    with _target_lock(data_dir, canonical):
+        res = _run_bridge_unlocked(
             data_dir,
             project,
-            target,
+            canonical,
             action=action,
             output_dir=output_dir,
             output_file=output_file,
@@ -2713,6 +2565,9 @@ def run_bridge(
             run_check=run_check,
             which_fn=which_fn,
         )
+    if migrated_from:
+        res["migrated_from"] = migrated_from
+    return res
 
 
 def _run_bridge_unlocked(
@@ -2731,45 +2586,15 @@ def _run_bridge_unlocked(
     runtime_dir = _ensure_safe_dir(app_runtime_dir(data_dir))
     env = _runtime_env(runtime_dir)
 
-    if target == "raysynapse":
+    if target == "rocko_3d":
         chosen_action = action or "export_project"
         if chosen_action not in {"export_project", "export_and_verify"}:
-            raise invalid("raysynapse bridge_run action must be export_project or export_and_verify.")
-        rs_info = _resolve_raysynapse_sdk(data_dir)
-        if rs_info is None:
-            raise StudioError(
-                412,
-                "runtime_not_installed",
-                "RaySynapse SDK is not installed. Call bridge_install(target='raysynapse', accept_license=True) first.",
-                target="raysynapse",
-            )
-        export_dir = _resolve_export_dir(data_dir, project, "raysynapse", output_dir)
-        sdk_root = Path(rs_info["install_dir"])
-        rs_files = generate_raysynapse_files(project)
-        # Bind serve.py directly to the single shared _shared_runtimes/raysynapse/sdk install (zero duplicate SDK bytes!)
-        rs_files["serve.py"] = rs_files["serve.py"].replace(
-            'SDK_ENV = os.environ.get("RAYSYNAPSE_SDK_DIR") or None',
-            f'SDK_ENV = os.environ.get("RAYSYNAPSE_SDK_DIR") or {json.dumps(str(sdk_root))}',
-        )
-        # Clean up only legacy copied vendor/raysynapse from older exports; never remove unrelated vendor/ contents.
-        legacy_vendor_root = export_dir / "vendor"
-        legacy_rs_vendor = legacy_vendor_root / "raysynapse"
-        if (
-            legacy_vendor_root.exists()
-            and not legacy_vendor_root.is_symlink()
-            and legacy_rs_vendor.exists()
-            and not legacy_rs_vendor.is_symlink()
-            and legacy_rs_vendor.is_dir()
-        ):
-            shutil.rmtree(legacy_rs_vendor)
-            try:
-                legacy_vendor_root.rmdir()
-            except OSError:
-                pass
-        _write_export_marker(export_dir, "raysynapse", project["project_id"])
-        written_files = _write_text_files(export_dir, rs_files)
+            raise invalid("rocko_3d bridge_run action must be export_project or export_and_verify.")
+        export_dir = _resolve_export_dir(data_dir, project, "rocko_3d", output_dir)
+        _write_export_marker(export_dir, "rocko_3d", project["project_id"])
+        files_map = generate_rocko_3d_files(project)
+        written_files = _write_text_files(export_dir, files_map)
 
-        # Verify serve.py compiles cleanly and check JS syntax if a non-C: node binary is available
         serve_path = export_dir / "serve.py"
         compile_res = _run_subprocess(
             [os.fspath(Path(sys.executable)), "-m", "py_compile", str(serve_path)],
@@ -2777,14 +2602,17 @@ def _run_bridge_unlocked(
             env=env,
             timeout=30,
         )
-        stdout_lines = [
-            f"RaySynapse {rs_info.get('version') or ''} WebGPU workspace exported to {export_dir} (zero-copy mount: {sdk_root})"
-        ]
+        stdout_lines = [f"Rocko 3D native MIT WebGL2 PBR workspace exported to {export_dir}."]
         stderr_lines = [compile_res["stderr"]] if compile_res["stderr"] else []
         rc = compile_res["returncode"]
-        node_bin = which_fn("node")
-        if node_bin and (os.name == "nt" or not node_bin.replace("\\", "/").lower().startswith("/mnt/c/")):
-            js_check = _run_subprocess([node_bin, "--check", str(export_dir / "main.mjs")], cwd=export_dir, env=env, timeout=20)
+        node_bin = _which_non_wsl_c("node", which_fn=which_fn)
+        if node_bin:
+            js_check = _run_subprocess(
+                [node_bin, "--check", str(export_dir / "main.mjs")],
+                cwd=export_dir,
+                env=env,
+                timeout=20,
+            )
             if js_check["returncode"] != 0:
                 rc = js_check["returncode"]
                 if js_check["stderr"]:
@@ -2793,129 +2621,44 @@ def _run_bridge_unlocked(
                 stdout_lines.append("node --check main.mjs: OK")
 
         index_path = export_dir / "index.html"
-        sdk_entry = sdk_root / "dist" / "index.js"
-        output_exists = index_path.is_file() and sdk_entry.is_file()
+        output_exists = index_path.is_file()
         return {
             "project_id": project["project_id"],
             "revision": project["revision"],
-            "target": "raysynapse",
+            "target": "rocko_3d",
             "action": chosen_action,
             "success": rc == 0 and output_exists,
             "returncode": rc,
             "command": ["python3", str(serve_path), "8080"],
-            "binary_path": rs_info["path"],
+            "binary_path": "builtin://rocko_3d",
             "workspace_dir": str(export_dir),
             "entry_path": str(export_dir / "main.mjs"),
             "output_path": str(index_path),
             "output_exists": output_exists,
-            "output_size_bytes": index_path.stat().st_size if index_path.is_file() else 0,
-            "output_sha256": _file_sha256(index_path) if index_path.is_file() else "",
+            "output_size_bytes": index_path.stat().st_size if output_exists else 0,
+            "output_sha256": _file_sha256(index_path) if output_exists else "",
             "files": written_files,
             "stdout": "\n".join(stdout_lines),
             "stderr": "\n".join(stderr_lines),
         }
 
-    if target == "raea":
+    if target == "rocko_trailer":
         chosen_action = action or "export_and_render"
         if chosen_action not in {"export_and_render", "check"}:
-            raise invalid("raea bridge_run action must be export_and_render or check.")
-        raea_info = _resolve_raea_binary(data_dir, which_fn=which_fn)
-        if raea_info is None:
-            raise StudioError(
-                412,
-                "runtime_not_installed",
-                "raea is not installed. Call bridge_install(target='raea', accept_license=True) first.",
-                target="raea",
-            )
+            raise invalid("rocko_trailer bridge_run action must be export_and_render or check.")
         if not 1 <= fps <= 120 or not 1 <= duration_frames <= 3600:
             raise invalid("fps must be 1..120 and duration_frames must be 1..3600.")
-        out_name = output_file or "out.mp4"
-        if not isinstance(out_name, str) or not OUTPUT_FILE_RE.fullmatch(out_name):
-            raise invalid("output_file must be a safe filename ending in .mp4, .mov, .webm, or .png.")
-        export_dir = _resolve_export_dir(data_dir, project, "raea", output_dir)
-        _write_export_marker(export_dir, "raea", project["project_id"])
-        tsx_source = generate_raea_tsx(project, fps=fps, duration_frames=duration_frames)
-        manifest_snapshot = json.dumps(
-            {
-                "project_id": project["project_id"],
-                "name": project["name"],
-                "revision": project["revision"],
-                "mode": project["mode"],
-                "active_scene": project["active_scene"],
-                "scenes": project["scenes"],
-            },
-            indent=2,
-            ensure_ascii=False,
-        ) + "\n"
-        files = _write_text_files(export_dir, {"edit.tsx": tsx_source, "scene-manifest.json": manifest_snapshot})
-        entry_path = export_dir / "edit.tsx"
-        out_path = export_dir / out_name
-        assert_no_symlinks(out_path)
-
-        check_result = None
-        if chosen_action == "check":
-            proc = _run_subprocess([raea_info["path"], "check", str(entry_path)], cwd=export_dir, env=env, timeout=120)
-            return {
-                "project_id": project["project_id"],
-                "revision": project["revision"],
-                "target": "raea",
-                "action": "check",
-                "success": proc["returncode"] == 0,
-                "returncode": proc["returncode"],
-                "command": proc["command"],
-                "binary_path": raea_info["path"],
-                "workspace_dir": str(export_dir),
-                "entry_path": str(entry_path),
-                "files": files,
-                "stdout": proc["stdout"],
-                "stderr": proc["stderr"],
-            }
-
-        if run_check:
-            check_result = _run_subprocess(
-                [raea_info["path"], "check", str(entry_path)], cwd=export_dir, env=env, timeout=120
-            )
-        proc = _run_subprocess(
-            [raea_info["path"], "render", str(entry_path), "-o", str(out_path)],
-            cwd=export_dir,
+        export_dir = _resolve_export_dir(data_dir, project, "rocko_trailer", output_dir)
+        return _render_rocko_trailer(
+            export_dir,
+            project,
+            action=chosen_action,
+            output_file=output_file,
+            fps=fps,
+            duration_frames=duration_frames,
             env=env,
-            timeout=300,
+            which_fn=which_fn,
         )
-        output_exists = False
-        output_size = 0
-        output_sha256 = ""
-        try:
-            info = os.lstat(out_path)
-        except FileNotFoundError:
-            info = None
-        if info is not None and stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode):
-            output_exists = True
-            output_size = info.st_size
-            output_sha256 = _file_sha256(out_path)
-
-        result = {
-            "project_id": project["project_id"],
-            "revision": project["revision"],
-            "target": "raea",
-            "action": "export_and_render",
-            "success": proc["returncode"] == 0 and output_exists,
-            "returncode": proc["returncode"],
-            "command": proc["command"],
-            "binary_path": raea_info["path"],
-            "workspace_dir": str(export_dir),
-            "entry_path": str(entry_path),
-            "output_path": str(out_path),
-            "output_exists": output_exists,
-            "output_size_bytes": output_size,
-            "files": files,
-            "stdout": proc["stdout"],
-            "stderr": proc["stderr"],
-        }
-        if output_sha256:
-            result["output_sha256"] = output_sha256
-        if check_result is not None:
-            result["check_result"] = check_result
-        return result
 
     # Godot 4 export_and_verify
     chosen_action = action or "export_and_verify"

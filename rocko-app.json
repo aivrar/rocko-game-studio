@@ -2,8 +2,8 @@
   "schema_version": 1,
   "app_id": "rocko-game-studio",
   "name": "Rocko Game Studio",
-  "description": "Co-driven 2D and 3D game workbench with portable Canvas exports and 1-click install/live run bridges for Raea, Godot 4, RaySynapse WebGPU, and JS engine packs.",
-  "version": "0.3.6",
+  "description": "Co-driven 2D and 3D game workbench with native MIT Rocko 3D WebGL2 PBR export, Rocko Trailer promo renderer, portable Canvas exports, and optional Godot 4 and JS engine packs.",
+  "version": "0.4.0",
   "tier": 2,
   "isolate_from_shared": true,
   "uses_rocko_components": [],
@@ -108,7 +108,7 @@
     },
     {
       "name": "project_create",
-      "description": "Create a 2D or 3D game project with revision 1. Use gelatin_3d for the Gelatin 3D explorer starter. The optional project root must be an existing directory.",
+      "description": "Create a 2D or 3D game project with revision 1. Use rocko_3d for the native MIT WebGL2 PBR 3D starter (legacy raysynapse_3d/gelatin_3d auto-migrate). The optional project root must be an existing directory.",
       "handler": "python",
       "permissions": [
         "data.write",
@@ -1324,7 +1324,7 @@
     },
     {
       "name": "bridge_status",
-      "description": "Discover optional engine commands and local packages with read-only checks, including readiness and license information for the user-installed raea runtime.",
+      "description": "Discover built-in native MIT engines (rocko_3d, rocko_trailer), optional Godot 4 / external editor commands, and local JS packages (three, playcanvas, phaser, rapier) with read-only checks.",
       "handler": "python",
       "permissions": [
         "data.read",
@@ -1412,7 +1412,7 @@
     },
     {
       "name": "bridge_install",
-      "description": "Install optional local runtimes (raea or raysynapse into shared runtimes with SHA-256 check, godot 4 into app runtime, or JS engine packs).",
+      "description": "Install optional local runtimes (Godot 4 MIT into app runtime or JS engine packs: three, playcanvas, phaser, rapier). Built-in native rocko_3d and rocko_trailer need no download.",
       "handler": "python",
       "permissions": [
         "data.read",
@@ -1424,7 +1424,7 @@
         "properties": {
           "target": {
             "type": "string",
-            "enum": ["raea", "godot", "raysynapse", "js_pack", "three", "playcanvas", "phaser", "rapier", "gelatin", "rigby2d"]
+            "enum": ["godot", "js_pack", "three", "playcanvas", "phaser", "rapier", "rocko_3d", "rocko_trailer", "raea", "raysynapse", "gelatin", "rigby2d"]
           },
           "package_name": {
             "type": "string",
@@ -1472,7 +1472,7 @@
     },
     {
       "name": "bridge_remove",
-      "description": "Remove an installed optional runtime (raea or raysynapse from shared runtimes, godot from app runtime, or JS engine packs).",
+      "description": "Remove an installed optional runtime (Godot 4, JS engine packs, or leftover legacy runtime folders on disk).",
       "handler": "python",
       "permissions": [
         "data.read",
@@ -1483,7 +1483,7 @@
         "properties": {
           "target": {
             "type": "string",
-            "enum": ["raea", "godot", "raysynapse", "js_pack", "three", "playcanvas", "phaser", "rapier", "gelatin", "rigby2d"]
+            "enum": ["godot", "js_pack", "three", "playcanvas", "phaser", "rapier", "rocko_3d", "rocko_trailer", "raea", "raysynapse", "gelatin", "rigby2d"]
           },
           "package_name": {
             "type": "string",
@@ -1504,6 +1504,8 @@
           "removed": { "type": "boolean" },
           "already_absent": { "type": "boolean" },
           "shared": { "type": "boolean" },
+          "legacy_cleanup": { "type": "boolean" },
+          "migrated_to": { "type": "string" },
           "path": { "type": "string" },
           "packs": { "type": "object", "additionalProperties": true, "properties": {} }
         },
@@ -1513,7 +1515,7 @@
     },
     {
       "name": "bridge_run",
-      "description": "Export a project workspace and run an installed engine live (raea render/check, godot4 headless verify, or raysynapse WebGPU export), returning real outputs and logs.",
+      "description": "Export a project workspace and run a built-in native MIT engine (rocko_3d WebGL2 PBR, rocko_trailer PNG/FFmpeg) or optional Godot 4 headless verify. Legacy raea/raysynapse route with migrated_from notice.",
       "handler": "python",
       "permissions": [
         "data.read",
@@ -1525,7 +1527,7 @@
         "type": "object",
         "properties": {
           "project_id": { "type": "string" },
-          "target": { "type": "string", "enum": ["raea", "godot", "raysynapse"] },
+          "target": { "type": "string", "enum": ["rocko_3d", "rocko_trailer", "godot", "raea", "raysynapse"] },
           "action": { "type": "string", "enum": ["export_and_render", "check", "export_and_verify", "export_project"] },
           "expected_revision": { "type": "integer" },
           "output_dir": { "type": "string" },
@@ -1546,6 +1548,7 @@
           "project_id": { "type": "string" },
           "revision": { "type": "integer" },
           "target": { "type": "string" },
+          "migrated_from": { "type": "string" },
           "action": { "type": "string" },
           "success": { "type": "boolean" },
           "returncode": { "type": "integer" },
@@ -1557,6 +1560,10 @@
           "output_exists": { "type": "boolean" },
           "output_size_bytes": { "type": "integer" },
           "output_sha256": { "type": "string" },
+          "encoder": { "type": "string" },
+          "output_format": { "type": "string" },
+          "frame_count": { "type": "integer" },
+          "fallback_reason": { "type": "string" },
           "files": { "type": "array" },
           "stdout": { "type": "string" },
           "stderr": { "type": "string" },
@@ -1568,7 +1575,7 @@
     },
     {
       "name": "bridge_sync_plan",
-      "description": "Return a Godot starter project or a manual scene handoff plan for Unity, Unreal or the user-installed raea runtime.",
+      "description": "Return a non-destructive export or handoff plan for rocko_3d, rocko_trailer, Godot 4, Unity MCP, or Unreal EngineWire MCP.",
       "handler": "python",
       "permissions": [
         "data.read"
@@ -1926,7 +1933,7 @@
     },
     {
       "name": "runtime_status",
-      "description": "Report the app version, SQLite health, storage location, built-in templates including gelatin_3d, and local bridge readiness including raea.",
+      "description": "Report the app version, SQLite health, storage location, built-in templates including rocko_3d, and local bridge readiness including rocko_3d and rocko_trailer.",
       "handler": "python",
       "permissions": [
         "data.read"

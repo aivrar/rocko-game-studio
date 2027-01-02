@@ -272,7 +272,9 @@ function mapGameplayToGenre(gameplay, engineMode) {
 
 function normalizeProject(raw, topResponse = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
-  const template = String(src.template || topResponse.template || 'phaser_2d');
+  const rawTemplate = String(src.template || topResponse.template || 'phaser_2d');
+  const template =
+    rawTemplate === 'raysynapse_3d' || rawTemplate === 'gelatin_3d' ? 'rocko_3d' : rawTemplate;
   let engineMode;
   if (src.mode === '3d' || src.engine_mode === '3d') {
     engineMode = '3d';
@@ -282,8 +284,7 @@ function normalizeProject(raw, topResponse = {}) {
     engineMode =
       template === 'threejs_3d' ||
       template === 'playcanvas_3d' ||
-      template === 'gelatin_3d' ||
-      template === 'raysynapse_3d'
+      template === 'rocko_3d'
         ? '3d'
         : '2d';
   }
@@ -377,9 +378,46 @@ const state = {
   bridgeBusy: new Set(),
   runtimeStatus: null,
   lastAudit: null,
+  lastStateRevision: 0,
+  pendingSyncProjectId: null,
+  inspectorDirty: false,
+  lastInspectorEntityId: null,
+  scriptDirty: false,
   sessionState: { actor: 'human', active_scene: 'neon_canyon_3d' },
   logs: [],
 };
+
+function isUserEditingControl() {
+  const active = document.activeElement;
+  if (!active || !active.tagName) return false;
+  const tag = active.tagName.toUpperCase();
+  if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return false;
+  return Boolean(
+    active.closest('#inspector-form') ||
+      active.closest('#bottom-pane-scripts') ||
+      active.closest('#create-project-form') ||
+      active.closest('#asset-import-form')
+  );
+}
+
+function shouldDeferLiveSync() {
+  return Boolean(
+    isUserEditingControl() ||
+      state.inspectorDirty ||
+      state.scriptDirty ||
+      runtime?.pointer?.draggingEntity
+  );
+}
+
+function flushPendingLiveSync() {
+  if (!state.pendingSyncProjectId || shouldDeferLiveSync()) return;
+  const pendingPid = state.pendingSyncProjectId;
+  state.pendingSyncProjectId = null;
+  refreshProjectList(false);
+  if (pendingPid !== '__list__' && state.hostConnected) {
+    loadBackendProject(pendingPid, true, false);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // DOM References
@@ -617,10 +655,22 @@ const bridge = connect(APP_ID, {
     bootstrapFromHost();
   },
   onState: (msg) => {
+    const rev = Number(msg?.payload?.state_revision ?? msg?.state_revision ?? 0);
+    if (Number.isFinite(rev) && rev > 0) {
+      if (rev === state.lastStateRevision) return;
+      state.lastStateRevision = rev;
+    }
     const pid = msg?.payload?.project_id || state.activeProject?.project_id;
-    if (state.hostConnected && pid && !String(pid).startsWith('local_')) {
+    if (!state.hostConnected) return;
+    if (shouldDeferLiveSync()) {
+      state.pendingSyncProjectId = pid && !String(pid).startsWith('local_') ? pid : '__list__';
+      addLog('Host state updated while editing or dragging; deferred refresh to protect unsaved work.', 'info');
+      return;
+    }
+    refreshProjectList(false);
+    if (pid && !String(pid).startsWith('local_')) {
       addLog('Co-drive state update received from host; refreshing project.', 'info');
-      loadBackendProject(pid, true);
+      loadBackendProject(pid, true, false);
     }
   },
 });
@@ -732,14 +782,18 @@ async function refreshProjectList(autoOpenFirst = false) {
   }
 }
 
-async function loadBackendProject(projectId, hotReload = false) {
+async function loadBackendProject(projectId, hotReload = false, syncSession = true) {
   try {
     const res = await callTool('project_get', { project_id: projectId });
     if (res && !res._standalone) {
       const normalized = normalizeProject(res.project || res, res);
+      state.inspectorDirty = false;
+      state.scriptDirty = false;
       applyProjectToUI(normalized, hotReload);
       addLog(`Loaded project "${normalized.name}" (rev ${normalized.revision}).`, 'ok');
-      await syncSessionState(true);
+      if (syncSession) {
+        await syncSessionState(true);
+      }
     }
   } catch (err) {
     addLog(`project_get failed: ${err.message}`, 'err');
@@ -849,8 +903,10 @@ async function saveActiveScript() {
 
   if (!state.hostConnected || proj.isLocalOnly) {
     script.sha256 = `local_${script.content.length.toString(16)}`;
+    state.scriptDirty = false;
     renderScriptEditor();
     addLog(`Saved script "${script.name}" locally.`, 'ok');
+    flushPendingLiveSync();
     return;
   }
 
@@ -877,8 +933,10 @@ async function saveActiveScript() {
         proj.revision = res.revision;
         dom.revisionPill.textContent = `rev ${proj.revision}`;
       }
+      state.scriptDirty = false;
       renderScriptEditor();
       addLog(`Saved script "${scriptPath}" (sha256: ${script.sha256.slice(0, 12) || 'updated'}).`, 'ok');
+      flushPendingLiveSync();
     }
   } catch (err) {
     if (err instanceof BridgeError && (err.isFileConflict || err.status === 409)) {
@@ -1500,16 +1558,27 @@ async function probeExternalBridges(silent = false) {
   const fallback = {
     shared_runtimes_dir: '_shared_runtimes (host path)',
     bridges: {
-      raea: {
-        ready: false,
-        command: null,
-        path: null,
-        version: null,
-        shared: false,
-        source: 'shinyobjectz/raea',
-        license: 'FSL-1.1-ALv2 (converts to Apache-2.0 after 2 years) — user-installed external React/TS + Rust/Bevy GPU runtime',
-        license_id: 'FSL-1.1-ALv2',
-        installable: true,
+      rocko_3d: {
+        ready: true,
+        command: 'builtin',
+        path: 'builtin://rocko_3d',
+        version: '0.4.0',
+        location: 'builtin',
+        shared: true,
+        bundled: true,
+        license_id: 'MIT',
+        installable: false,
+      },
+      rocko_trailer: {
+        ready: true,
+        command: 'stdlib_png_storyboard',
+        path: 'builtin://rocko_trailer',
+        version: '0.4.0',
+        location: 'builtin',
+        shared: true,
+        bundled: true,
+        license_id: 'MIT',
+        installable: false,
       },
       godot: {
         ready: false,
@@ -1531,8 +1600,6 @@ async function probeExternalBridges(silent = false) {
       playcanvas: { ready: false, npm_package: 'playcanvas', license: 'MIT', installable: true },
       phaser: { ready: false, npm_package: 'phaser', license: 'MIT', installable: true },
       rapier: { ready: false, npm_package: '@dimforge/rapier3d-compat', license: 'Apache-2.0', installable: true },
-      gelatin: { ready: false, npm_package: 'gelatin', license: 'MIT', installable: true },
-      rigby2d: { ready: false, npm_package: 'rigby2d', license: 'MIT', installable: true },
     },
   };
 
@@ -1650,9 +1717,6 @@ async function runBridgeTarget(target, action) {
   addLog(`Running ${target} (${action}) for "${proj.name}"...`, 'info');
   try {
     const args = { project_id: proj.project_id, target, action };
-    if (target === 'raea' && action === 'export_and_render') {
-      args.run_check = true;
-    }
     const res = await callTool('bridge_run', args, { timeoutMs: 300000 });
     if (res && !res._standalone) {
       const okFlag = Boolean(res.success);
@@ -2045,26 +2109,29 @@ function renderBridgeCards() {
   }
 
   const labelMap = {
-    raea: 'Raea (Shared Runtime · FSL-1.1-ALv2)',
+    rocko_3d: 'Rocko 3D (Built-in Native MIT · WebGL2 PBR)',
+    rocko_trailer: 'Rocko Trailer (Built-in Native MIT · PNG/FFmpeg)',
     godot: 'Godot 4 (MIT · Headless Verify)',
-    raysynapse: 'RaySynapse 3D (Shared WebGPU SDK · MIT)',
     material_maker: 'Material Maker',
     unity_mcp: 'Unity MCP',
     unreal_mcp: 'Unreal EngineWire MCP',
   };
   const bridgeMap = data.bridges && typeof data.bridges === 'object' ? data.bridges : {};
-  const orderedIds = ['raea', 'godot', 'raysynapse', 'material_maker', 'unity_mcp', 'unreal_mcp'];
+  const orderedIds = ['rocko_3d', 'rocko_trailer', 'godot', 'material_maker', 'unity_mcp', 'unreal_mcp'];
 
   const cards = orderedIds.map((id) => {
     const v = bridgeMap[id] || {};
-    const ready = Boolean(v.ready || v.available || v.installed);
-    const installable = id === 'raea' || id === 'godot' || id === 'raysynapse';
+    const isBuiltin = id === 'rocko_3d' || id === 'rocko_trailer';
+    const ready = isBuiltin ? true : Boolean(v.ready || v.available || v.installed);
+    const installable = id === 'godot';
+    const runnable = isBuiltin || id === 'godot';
     const parts = [];
     if (v.version) parts.push(`v${String(v.version).replace(/^v/i, '')}`);
     if (v.location) parts.push(String(v.location));
     if (v.path) parts.push(String(v.path));
     else if (v.command) parts.push(`cmd: ${v.command}`);
     if (id === 'godot') parts.push(v.mcp_command ? `mcp: ${v.mcp_command}` : 'mcp: optional');
+    if (id === 'rocko_trailer') parts.push(v.ffmpeg_ready ? 'ffmpeg: ready' : 'mode: PNG storyboard');
     if (parts.length === 0) {
       parts.push(v.license_id ? `Not installed (${v.license_id})` : 'Not installed (optional)');
     }
@@ -2084,6 +2151,8 @@ function renderBridgeCards() {
           onClick: () => installBridgeTarget(id),
         })
       );
+    }
+    if (runnable) {
       actions.push(
         el('button', {
           type: 'button',
@@ -2091,14 +2160,16 @@ function renderBridgeCards() {
           disabled: anyBusy || !ready,
           textContent: busyRun
             ? 'Running...'
-            : (id === 'raea' ? 'Run Render' : id === 'raysynapse' ? 'Export WebGPU' : 'Run Verify'),
+            : (id === 'rocko_trailer' ? 'Render Trailer' : id === 'rocko_3d' ? 'Export WebGL2' : 'Run Verify'),
           onClick: () =>
             runBridgeTarget(
               id,
-              id === 'raea' ? 'export_and_render' : id === 'raysynapse' ? 'export_project' : 'export_and_verify'
+              id === 'rocko_trailer' ? 'export_and_render' : id === 'rocko_3d' ? 'export_project' : 'export_and_verify'
             ),
         })
       );
+    }
+    if (installable) {
       actions.push(
         el('button', {
           type: 'button',
@@ -2115,7 +2186,7 @@ function renderBridgeCards() {
         el('span', { className: 'bridge-name', textContent: labelMap[id] || id }),
         el('span', {
           className: `status-pill ${ready ? 'status-online' : 'status-neutral'}`,
-          textContent: ready ? 'Ready' : 'Optional',
+          textContent: isBuiltin ? 'Built-In' : (ready ? 'Ready' : 'Optional'),
         }),
       ]),
       el('div', { className: 'bridge-detail', textContent: parts.join(' • ') }),
@@ -2124,7 +2195,7 @@ function renderBridgeCards() {
   });
   replaceSafe(dom.bridgeEnginesList, cards);
 
-  const packOrder = ['three', 'playcanvas', 'phaser', 'rapier', 'gelatin', 'rigby2d'];
+  const packOrder = ['three', 'playcanvas', 'phaser', 'rapier'];
   const packMap = data.packs && typeof data.packs === 'object' ? data.packs : {};
   const allBusy = state.bridgeBusy.has('js_pack:all');
   if (dom.btnPacksInstallAll) {
@@ -2207,6 +2278,16 @@ function renderAssetTray() {
 
 function renderInspector() {
   const ent = getSelectedEntity();
+  const nextEntityId = ent ? ent.id : null;
+  if (nextEntityId !== state.lastInspectorEntityId) {
+    state.lastInspectorEntityId = nextEntityId;
+    if (state.inspectorDirty) {
+      state.inspectorDirty = false;
+    }
+    if (state.pendingSyncProjectId) {
+      setTimeout(flushPendingLiveSync, 0);
+    }
+  }
   if (!ent) {
     dom.inspectorEntityId.textContent = 'none';
     dom.inspectorEmpty.classList.remove('hidden');
@@ -2745,7 +2826,12 @@ function wireEvents() {
   // Script Editor
   dom.scriptSelect.addEventListener('change', () => {
     state.selectedScriptName = dom.scriptSelect.value;
+    state.scriptDirty = false;
     renderScriptEditor();
+    flushPendingLiveSync();
+  });
+  dom.scriptEditorArea.addEventListener('input', () => {
+    state.scriptDirty = true;
   });
   dom.btnScriptNew.addEventListener('click', () => {
     const rawName = dom.scriptNewName.value.trim() || `behavior_${(state.activeProject.scripts.length || 0) + 1}.js`;
@@ -2781,7 +2867,13 @@ function wireEvents() {
     renderConsoleLog();
   });
 
-  // Inspector Form Save / Revert
+  // Inspector dirty tracking & Form Save / Revert
+  dom.inspectorForm.addEventListener('input', () => {
+    state.inspectorDirty = true;
+  });
+  dom.inspectorForm.addEventListener('change', () => {
+    state.inspectorDirty = true;
+  });
   dom.inspectorForm.addEventListener('submit', (e) => {
     e.preventDefault();
     const ent = getSelectedEntity();
@@ -2813,13 +2905,28 @@ function wireEvents() {
     ent.vfx_preset = dom.inspVfx.value;
     ent.script = dom.inspScript.value;
 
+    state.inspectorDirty = false;
     renderHierarchy();
-    syncSceneEdit('upsert_entity', { entity: ent });
+    syncSceneEdit('upsert_entity', { entity: ent }).finally(() => {
+      flushPendingLiveSync();
+    });
   });
 
   dom.btnInspectorRevert.addEventListener('click', () => {
+    state.inspectorDirty = false;
     renderInspector();
     addLog('Reverted unsaved inspector edits.', 'info');
+    flushPendingLiveSync();
+  });
+
+  // Flush any deferred host.state.changed refresh once editing/dragging completes.
+  document.addEventListener('focusout', () => {
+    if (!state.pendingSyncProjectId) return;
+    setTimeout(flushPendingLiveSync, 80);
+  });
+  window.addEventListener('pointerup', () => {
+    if (!state.pendingSyncProjectId) return;
+    setTimeout(flushPendingLiveSync, 40);
   });
 }
 

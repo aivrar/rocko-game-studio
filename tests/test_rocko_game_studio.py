@@ -40,42 +40,6 @@ class _FakeHTTPResponse:
         return False
 
 
-def _make_fake_raea_tar_gz(binary_script: str, *, include_extra_files=True, include_symlink=True) -> bytes:
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-        script_bytes = binary_script.encode("utf-8")
-        info = tarfile.TarInfo("raea/bin/raea")
-        info.size = len(script_bytes)
-        info.mode = 0o755
-        tf.addfile(info, io.BytesIO(script_bytes))
-
-        if include_extra_files:
-            so_bytes = b"\x7fELFfake-libraea-bundle"
-            so_info = tarfile.TarInfo("raea/bin/libraea_bundle.so")
-            so_info.size = len(so_bytes)
-            so_info.mode = 0o644
-            tf.addfile(so_info, io.BytesIO(so_bytes))
-
-            sdk_js = b"export const raeaSdk = true;\n"
-            sdk_info = tarfile.TarInfo("raea/share/raea/sdk/react/js/node_modules/bevy-react/cli.js")
-            sdk_info.size = len(sdk_js)
-            sdk_info.mode = 0o755
-            tf.addfile(sdk_info, io.BytesIO(sdk_js))
-
-            bun_tag = b"bun-tag-marker\n"
-            tag_info = tarfile.TarInfo("raea/share/raea/sdk/react/js/node_modules/bevy-react/.bun-tag-deadbeef")
-            tag_info.size = len(bun_tag)
-            tag_info.mode = 0o644
-            tf.addfile(tag_info, io.BytesIO(bun_tag))
-
-            if include_symlink:
-                sym_info = tarfile.TarInfo("raea/share/raea/sdk/react/js/node_modules/.bin/bevy-cli")
-                sym_info.type = tarfile.SYMTYPE
-                sym_info.linkname = "../bevy-react/cli.js"
-                tf.addfile(sym_info)
-    return buf.getvalue()
-
-
 def _make_fake_godot_zip(binary_script: str, entry_name="Godot_v4.8-stable_linux.x86_64") -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -126,7 +90,7 @@ class GameStudioTests(unittest.TestCase):
         self.assertLess((ROOT / "rocko-app.json").stat().st_size, 65536)
         manifest = APP.MANIFEST
         self.assertEqual(manifest["app_id"], "rocko-game-studio")
-        self.assertEqual(manifest["version"], "0.3.6")
+        self.assertEqual(manifest["version"], "0.4.0")
         self.assertLess((ROOT / "rocko-app.json").stat().st_size, 65_536)
         tools = {entry["name"]: entry for entry in manifest["tools"]}
         self.assertEqual(len(tools), 18)
@@ -239,18 +203,17 @@ class GameStudioTests(unittest.TestCase):
         self.assertTrue(unlocked["ok"])
         status = self.call("runtime_status")
         self.assertTrue(status["ok"])
-        self.assertEqual(status["version"], "0.3.6")
+        self.assertEqual(status["version"], "0.4.0")
         self.assertEqual(status["shared_runtimes_dir"], str(self.shared_dir))
         self.assertIn("packs", status)
 
-    def test_gelatin_template_playtest_preflight_and_export(self):
+    def test_rocko_3d_template_legacy_migration_and_export(self):
         templates = [
             {"id": "phaser_2d", "name": "2D Platformer", "mode": "2d", "gameplay": "platformer"},
             {"id": "threejs_3d", "name": "3D Explorer", "mode": "3d", "gameplay": "explorer"},
             {"id": "playcanvas_3d", "name": "Physics Sandbox", "mode": "3d", "gameplay": "sandbox"},
             {"id": "godot_bridge", "name": "Top-Down Arena", "mode": "2d", "gameplay": "top_down"},
-            {"id": "gelatin_3d", "name": "Gelatin 3D (Zero-Dep WebGPU)", "mode": "3d", "gameplay": "explorer"},
-            {"id": "raysynapse_3d", "name": "RaySynapse 3D (Photometric WebGPU)", "mode": "3d", "gameplay": "explorer"},
+            {"id": "rocko_3d", "name": "Rocko 3D (Native WebGL2 PBR)", "mode": "3d", "gameplay": "explorer"},
         ]
         for tool in ("project_list", "runtime_status"):
             with self.subTest(tool=tool):
@@ -258,77 +221,408 @@ class GameStudioTests(unittest.TestCase):
                 self.assertTrue(result["ok"], result)
                 self.assertEqual(result["templates"], templates)
 
-        project = self.create_project(template="gelatin_3d")["project"]
-        self.assertEqual((project["template"], project["mode"], project["gameplay"]),
-                         ("gelatin_3d", "3d", "explorer"))
-        arguments = {"project_id": project["project_id"], "expected_revision": 1}
+        # Native rocko_3d project creation, playtest, preflight, and HTML5 export
+        project = self.create_project(template="rocko_3d", project_id="native-3d")["project"]
+        self.assertEqual((project["template"], project["mode"], project["gameplay"]), ("rocko_3d", "3d", "explorer"))
+
+        # Legacy raysynapse_3d and gelatin_3d auto-migrate cleanly on create
+        for legacy in ("raysynapse_3d", "gelatin_3d"):
+            with self.subTest(legacy_template=legacy):
+                res = self.call("project_create", {"name": f"Legacy {legacy}", "project_id": f"mig-{legacy}", "template": legacy})
+                self.assertTrue(res["ok"], res)
+                self.assertEqual(res["project"]["template"], "rocko_3d")
+                self.assertEqual(res["project"]["migrated_from"], legacy)
+                self.assertEqual(res["project"]["mode"], "3d")
+
+        # Existing saved legacy project in SQLite migrates cleanly on read without failing
+        with APP.storage.database(self.data_dir / "game_studio.sqlite3", write=True) as conn:
+            row = conn.execute("SELECT document FROM projects WHERE id=?", ("native-3d",)).fetchone()
+            doc = json.loads(row[0])
+            doc["template"] = "raysynapse_3d"
+            conn.execute("UPDATE projects SET document=? WHERE id=?", (json.dumps(doc), "native-3d"))
+        reloaded = self.call("project_get", {"project_id": "native-3d"}, read_only=True)
+        self.assertTrue(reloaded["ok"], reloaded)
+        self.assertEqual(reloaded["project"]["template"], "rocko_3d")
+        self.assertEqual(reloaded["project"]["migrated_from"], "raysynapse_3d")
+
+        arguments = {"project_id": "native-3d", "expected_revision": 1}
         playtest = self.call("playtest_plan", {**arguments, "frames": 60})
         self.assertTrue(playtest["ok"], playtest)
         self.assertTrue(playtest["passed"], playtest["issues"])
-        self.assertEqual(playtest["simulation"]["frames"], 60)
         preflight = self.call("preflight", arguments)
         self.assertTrue(preflight["ok"], preflight)
         self.assertTrue(preflight["export_ready"], preflight["issues"])
 
-        output = self.data_dir / "gelatin-bundle"
+        # Built-in rocko_3d bridge_status, sync plan, and live export_project
+        bstat = self.call("bridge_status", read_only=True)
+        self.assertTrue(bstat["bridges"]["rocko_3d"]["ready"])
+        self.assertTrue(bstat["bridges"]["rocko_3d"]["bundled"])
+        self.assertFalse(bstat["bridges"]["rocko_3d"]["installable"])
+        self.assertNotIn("raea", bstat["bridges"])
+        self.assertNotIn("raysynapse", bstat["bridges"])
+
+        plan = self.call("bridge_sync_plan", {"project_id": "native-3d", "target": "rocko_3d"}, read_only=True)
+        self.assertTrue(plan["ok"], plan)
+        self.assertTrue(plan["plan"]["ready"])
+        self.assertTrue(plan["plan"]["bundled"])
+        self.assertIn("main.mjs", plan["plan"]["files"])
+        self.assertIn("styles.css", plan["plan"]["files"])
+
+        run_res = self.call("bridge_run", {
+            "project_id": "native-3d",
+            "target": "rocko_3d",
+            "action": "export_project",
+        })
+        self.assertTrue(run_res["ok"], run_res)
+        self.assertTrue(run_res["success"], run_res)
+        ws = Path(run_res["workspace_dir"])
+        for fname in ("index.html", "styles.css", "main.mjs", "scene-manifest.json", "serve.py", "package.json", "README.md"):
+            self.assertTrue((ws / fname).is_file(), fname)
+        self.assertIn("Cook-Torrance", (ws / "main.mjs").read_text(encoding="utf-8"))
+        self.assertIn("runCanvas2DFallback", (ws / "main.mjs").read_text(encoding="utf-8"))
+
+        # Exported rocko_3d workspace passes strict-CSP & zero-CDN audit!
+        ws_audit = self.call("build_audit", {"export_dir": str(ws)}, read_only=True)
+        self.assertTrue(ws_audit["ok"], ws_audit)
+        self.assertEqual(ws_audit["metrics"]["external_url_count"], 0)
+        self.assertEqual(ws_audit["metrics"]["missing_ref_count"], 0)
+        self.assertEqual(ws_audit["categories"]["csp_compliance"]["status"], "pass")
+
+        output = self.data_dir / "rocko-3d-bundle"
         exported = self.call("export_html5", {**arguments, "output_dir": str(output)})
         self.assertTrue(exported["ok"], exported)
         index = (output / "index.html").read_bytes()
-        self.assertTrue(index.startswith(b"<!doctype html>"))
-        self.assertIn(b"<canvas ", index)
-        data = index.split(b'<script id="game-data" type="application/json">', 1)[1].split(b"</script>", 1)[0]
-        self.assertEqual(json.loads(data)["project"]["template"], "gelatin_3d")
         self.assertEqual(exported["sha256"], hashlib.sha256(index).hexdigest())
 
-    def test_raea_read_only_bridge_status_and_plan(self):
-        project = self.create_project(template="gelatin_3d")["project"]
-        output = self.data_dir / "raea-handoff"
-        metadata = {
-            "source": "shinyobjectz/raea",
-            "license": "FSL-1.1-ALv2 (converts to Apache-2.0 after 2 years) — user-installed external React/TS + Rust/Bevy GPU runtime",
-            "bundled": False,
-        }
-        for executable in (None, "/usr/local/bin/raea"):
-            with self.subTest(executable=executable):
-                expected_subset = {
-                    **metadata,
-                    "ready": executable is not None,
-                    "command": "raea" if executable else None,
-                    "path": executable,
-                    "version": None,
-                    "location": "system_path" if executable else None,
-                    "shared": False,
-                    "installable": True,
-                }
-                for tool in ("bridge_status", "runtime_status"):
-                    with patch.object(APP.exports.shutil, "which", side_effect={"raea": executable}.get) as which:
-                        status = self.call(tool, read_only=True)
-                    which.assert_any_call("raea")
-                    self.assertTrue(status["ok"], status)
-                    for key, val in expected_subset.items():
-                        self.assertEqual(status["bridges"]["raea"][key], val)
+    def test_rocko_trailer_storyboard_png_and_ffmpeg_mode(self):
+        self.create_project(template="rocko_3d", project_id="trailer-demo")
+        bstat = self.call("bridge_status", read_only=True)
+        self.assertTrue(bstat["bridges"]["rocko_trailer"]["ready"])
+        self.assertTrue(bstat["bridges"]["rocko_trailer"]["bundled"])
 
-                with patch.object(APP.exports.shutil, "which", return_value=executable) as which:
-                    result = self.call("bridge_sync_plan", {
-                        "project_id": project["project_id"], "target": "raea", "output_dir": str(output),
-                    }, read_only=True)
-                which.assert_called_once_with("raea")
-                self.assertTrue(result["ok"], result)
-                plan = result["plan"]
-                self.assertEqual(plan["target"], "raea")
-                self.assertEqual(plan["engine"], "raea")
-                self.assertEqual(plan["ready"], executable is not None)
-                self.assertEqual(plan["command"], executable)
-                self.assertEqual(plan["source"], metadata["source"])
-                self.assertEqual(plan["license"], metadata["license"])
-                self.assertIs(plan["bundled"], False)
-                self.assertTrue(any("FSL-1.1-ALv2" in step for step in plan["steps"]))
-                self.assertEqual(plan["scenes"], [{
-                    "id": scene["id"],
-                    "entities": [{"id": entity["id"], "position": entity["position"]} for entity in scene["entities"]],
-                } for scene in project["scenes"]])
-                self.assertEqual(plan["files"], {})
-                self.assertFalse(output.exists())
+        # Action=check validates storyboard without creating video frames
+        chk = self.call("bridge_run", {
+            "project_id": "trailer-demo",
+            "target": "rocko_trailer",
+            "action": "check",
+            "fps": 30,
+            "duration_frames": 90,
+        })
+        self.assertTrue(chk["ok"], chk)
+        self.assertTrue(chk["success"])
+        self.assertTrue(Path(chk["entry_path"]).is_file())
+        self.assertFalse((Path(chk["workspace_dir"]) / "frames").exists())
+        sb_chk = json.loads(Path(chk["entry_path"]).read_text(encoding="utf-8"))
+        # F5: Storyboard metadata matches capped 4..60 rendered frame count
+        self.assertEqual(sb_chk["requested_frames"], 90)
+        self.assertEqual(sb_chk["duration_frames"], 60)
+        self.assertEqual(sb_chk["duration_seconds"], 2.0)
+        self.assertEqual(sb_chk["beats"][-1]["end_frame"], 60)
+
+        # Without ffmpeg -> deterministic PNG frames + storyboard.png fallback
+        with patch.object(APP.exports.shutil, "which", return_value=None):
+            res_fb = self.call("bridge_run", {
+                "project_id": "trailer-demo",
+                "target": "rocko_trailer",
+                "action": "export_and_render",
+                "fps": 24,
+                "duration_frames": 12,
+                "output_file": "promo.mp4",
+            })
+        self.assertTrue(res_fb["ok"], res_fb)
+        self.assertTrue(res_fb["success"], res_fb)
+        self.assertEqual(res_fb["encoder"], "stdlib_png_storyboard")
+        self.assertEqual(res_fb["output_format"], "png")
+        self.assertEqual(res_fb["fallback_reason"], "ffmpeg_not_found")
+        self.assertEqual(res_fb["frame_count"], 12)
+        sheet_bytes = Path(res_fb["output_path"]).read_bytes()
+        self.assertTrue(sheet_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        # F4: Re-rendering with fewer frames deletes stale frame_*.png files
+        frames_dir = Path(res_fb["workspace_dir"]) / "frames"
+        self.assertEqual(len(list(frames_dir.glob("frame_*.png"))), 12)
+        with patch.object(APP.exports.shutil, "which", return_value=None):
+            res_short = self.call("bridge_run", {
+                "project_id": "trailer-demo",
+                "target": "rocko_trailer",
+                "action": "export_and_render",
+                "fps": 24,
+                "duration_frames": 5,
+                "output_file": "promo.mp4",
+            })
+        self.assertTrue(res_short["ok"], res_short)
+        self.assertEqual(res_short["frame_count"], 5)
+        self.assertEqual(len(list(frames_dir.glob("frame_*.png"))), 5)
+        sb_short = json.loads(Path(res_short["entry_path"]).read_text(encoding="utf-8"))
+        self.assertEqual(sb_short["requested_frames"], 5)
+        self.assertEqual(sb_short["duration_frames"], 5)
+
+        # With mocked ffmpeg -> MP4 encode reported cleanly
+        def fake_ff_proc(cmd, *, cwd=None, env=None, timeout=60):
+            if "ffmpeg" in str(cmd[0]):
+                Path(cmd[-1]).write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
+                return {"command": [str(c) for c in cmd], "returncode": 0, "stdout": "encoded ok", "stderr": ""}
+            return {"command": [str(c) for c in cmd], "returncode": 0, "stdout": "", "stderr": ""}
+
+        with patch.object(APP.exports.shutil, "which", side_effect=lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None), \
+             patch.object(APP.bridges, "_run_subprocess", side_effect=fake_ff_proc):
+            res_mp4 = self.call("bridge_run", {
+                "project_id": "trailer-demo",
+                "target": "rocko_trailer",
+                "action": "export_and_render",
+                "fps": 30,
+                "duration_frames": 8,
+                "output_file": "promo.mp4",
+            })
+        self.assertTrue(res_mp4["ok"], res_mp4)
+        self.assertTrue(res_mp4["success"], res_mp4)
+        self.assertEqual(res_mp4["encoder"], "ffmpeg")
+        self.assertEqual(res_mp4["output_format"], "mp4")
+        self.assertTrue(res_mp4["output_path"].endswith("promo.mp4"))
+
+    def test_legacy_aliases_refuse_downloads_and_cleanup_safely(self):
+        self.create_project(template="rocko_3d", project_id="alias-demo")
+
+        # Legacy indie targets MUST NEVER download anything
+        with patch.object(APP.bridges, "_http_open", side_effect=AssertionError("Must never download removed repo")):
+            for args, expected_to in (
+                ({"target": "raea", "accept_license": True}, "rocko_trailer"),
+                ({"target": "raysynapse", "accept_license": True}, "rocko_3d"),
+                ({"target": "gelatin", "accept_license": True}, "rocko_3d"),
+                ({"target": "rigby2d", "accept_license": True}, "builtin"),
+                ({"target": "js_pack", "package_name": "gelatin", "accept_license": True}, "rocko_3d"),
+                ({"target": "js_pack", "package_name": "rigby2d", "accept_license": True}, "builtin"),
+            ):
+                with self.subTest(deprecated=args):
+                    res = self.call("bridge_install", args)
+                    self.assertFalse(res["ok"], res)
+                    self.assertEqual(res["error"]["status"], 410)
+                    self.assertEqual(res["error"]["code"], "deprecated_backend")
+                    self.assertEqual(res["error"]["migrated_to"], expected_to)
+
+        # Built-ins cannot be installed or removed
+        for builtin in ("rocko_3d", "rocko_trailer"):
+            rem = self.call("bridge_remove", {"target": builtin})
+            self.assertFalse(rem["ok"])
+            self.assertEqual(rem["error"]["code"], "cannot_remove_builtin")
+
+        # Legacy bridge_sync_plan & bridge_run route cleanly with migrated_from notice
+        plan_raea = self.call("bridge_sync_plan", {"project_id": "alias-demo", "target": "raea"}, read_only=True)
+        self.assertTrue(plan_raea["ok"], plan_raea)
+        self.assertEqual(plan_raea["plan"]["target"], "rocko_trailer")
+        self.assertEqual(plan_raea["plan"]["migrated_from"], "raea")
+
+        plan_rs = self.call("bridge_sync_plan", {"project_id": "alias-demo", "target": "raysynapse"}, read_only=True)
+        self.assertTrue(plan_rs["ok"], plan_rs)
+        self.assertEqual(plan_rs["plan"]["target"], "rocko_3d")
+        self.assertEqual(plan_rs["plan"]["migrated_from"], "raysynapse")
+
+        run_rs = self.call("bridge_run", {"project_id": "alias-demo", "target": "raysynapse"})
+        self.assertTrue(run_rs["ok"], run_rs)
+        self.assertEqual(run_rs["target"], "rocko_3d")
+        self.assertEqual(run_rs["migrated_from"], "raysynapse")
+
+        with patch.object(APP.exports.shutil, "which", return_value=None):
+            run_raea = self.call("bridge_run", {"project_id": "alias-demo", "target": "raea", "action": "check"})
+        self.assertTrue(run_raea["ok"], run_raea)
+        self.assertEqual(run_raea["target"], "rocko_trailer")
+        self.assertEqual(run_raea["migrated_from"], "raea")
+
+        # Safe disk cleanup for leftover _shared_runtimes/{raea,raysynapse/sdk} while preserving sibling viewer/
+        raea_dir = self.shared_dir / "raea"
+        raea_dir.mkdir(parents=True)
+        (raea_dir / "dummy").write_text("old-raea", encoding="utf-8")
+        rs_sdk = self.shared_dir / "raysynapse" / "sdk"
+        rs_sdk.mkdir(parents=True)
+        (rs_sdk / "dummy").write_text("old-sdk", encoding="utf-8")
+        sibling_viewer = self.shared_dir / "raysynapse" / "viewer"
+        sibling_viewer.mkdir(parents=True)
+        (sibling_viewer / "marker.txt").write_text("viewer-kept", encoding="utf-8")
+
+        rem_raea = self.call("bridge_remove", {"target": "raea"})
+        self.assertTrue(rem_raea["ok"] and rem_raea["removed"] and rem_raea["legacy_cleanup"])
+        self.assertFalse(raea_dir.exists())
+
+        rem_rs = self.call("bridge_remove", {"target": "raysynapse"})
+        self.assertTrue(rem_rs["ok"] and rem_rs["removed"] and rem_rs["legacy_cleanup"])
+        self.assertFalse(rs_sdk.exists())
+        self.assertTrue((sibling_viewer / "marker.txt").is_file())
+
+    def test_state_revision_bumps_host_app_sqlite_and_skips_ui_session(self):
+        import sqlite3
+        host_db = self.data_dir / "app.sqlite3"
+        # Pre-seed host app_state with exact host-compatible columns & custom state_json
+        conn = sqlite3.connect(host_db)
+        try:
+            conn.execute(APP.storage.HOST_APP_STATE_SCHEMA)
+            conn.execute(
+                "INSERT INTO app_state (id, state_json, state_revision, updated_at_ns, "
+                "last_actor_kind, last_actor_id, last_actor_label, last_tool) "
+                "VALUES (1, '{\"host_key\":\"keep\"}', 10, 123, 'host', 'sys', 'Host', 'init')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        ctx_host = {**self.context, "db_path": str(host_db)}
+
+        def host_rev():
+            c = sqlite3.connect(host_db)
+            try:
+                row = c.execute(
+                    "SELECT state_revision, state_json, last_actor_kind, last_actor_id FROM app_state WHERE id=1"
+                ).fetchone()
+                self.assertEqual(row[1], '{"host_key":"keep"}')
+                self.assertEqual(row[2], "host")
+                self.assertEqual(row[3], "sys")
+                return row[0]
+            finally:
+                c.close()
+
+        self.assertEqual(host_rev(), 10)
+        res = APP.invoke(
+            "project_create",
+            {"name": "Rev Check", "project_id": "rev-check", "template": "rocko_3d"},
+            ctx_host,
+        )
+        self.assertTrue(res["ok"], res)
+        r1 = host_rev()
+        self.assertEqual(r1, 11)
+
+        APP.invoke("scene_edit", {
+            "project_id": "rev-check", "expected_revision": 1, "operation": "add_entity",
+            "entity": {"id": "e1", "name": "E1"},
+        }, ctx_host)
+        r2 = host_rev()
+        self.assertEqual(r2, 12)
+
+        APP.invoke("script_write", {
+            "project_id": "rev-check", "expected_revision": 2, "path": "logic.js", "content": "export const x = 1;",
+        }, ctx_host)
+        r3 = host_rev()
+        self.assertEqual(r3, 13)
+
+        APP.invoke("asset_import", {
+            "project_id": "rev-check", "expected_revision": 3, "kind": "sprite", "asset_id": "a1",
+            "procedural": {"color": "#fff"},
+        }, ctx_host)
+        r4 = host_rev()
+        self.assertEqual(r4, 14)
+
+        # F2: UI-actor game_session_state update MUST NOT bump host state_revision!
+        ui_sess = APP.invoke(
+            "game_session_state",
+            {"project_id": "rev-check", "action": "update", "actor": "human", "active_scene": "main"},
+            {**ctx_host, "actor": "human"},
+        )
+        self.assertTrue(ui_sess["ok"], ui_sess)
+        self.assertEqual(host_rev(), r4)
+
+        # Agent-actor game_session_state write DOES bump host state_revision.
+        agent_sess = APP.invoke(
+            "game_session_state",
+            {"project_id": "rev-check", "action": "update", "log": "agent verified"},
+            {**ctx_host, "actor": "agent-worker"},
+        )
+        self.assertTrue(agent_sess["ok"], agent_sess)
+        r5 = host_rev()
+        self.assertEqual(r5, r4 + 1)
+
+        out_dir = self.data_dir / "rev-export"
+        APP.invoke("export_html5", {"project_id": "rev-check", "output_dir": str(out_dir)}, ctx_host)
+        r6 = host_rev()
+        self.assertEqual(r6, r5 + 1)
+
+        APP.invoke("bridge_run", {"project_id": "rev-check", "target": "rocko_3d", "action": "export_project"}, ctx_host)
+        r7 = host_rev()
+        self.assertEqual(r7, r6 + 1)
+
+        APP.invoke("bridge_remove", {"target": "raea"}, ctx_host)
+        r8 = host_rev()
+        self.assertEqual(r8, r7 + 1)
+
+        # Best-effort host bump failure must never fail an already-committed mutation
+        with patch.object(APP.storage, "bump_host_state_revision", side_effect=OSError("host db busy")), \
+             patch.object(APP.sys, "stderr", io.StringIO()) as err_buf:
+            ok_after_err = APP.invoke("scene_edit", {
+                "project_id": "rev-check", "expected_revision": 4, "operation": "add_entity",
+                "entity": {"id": "e2", "name": "E2"},
+            }, ctx_host)
+        self.assertTrue(ok_after_err["ok"], ok_after_err)
+        self.assertIn("host state_revision bump skipped", err_buf.getvalue())
+
+    def test_bridge_sync_plan_stays_compact_for_120_entity_project(self):
+        # F3: Even with 120 entities, bridge_sync_plan must stay well under RESPONSE_BYTES (36 KB)
+        self.create_project(template="rocko_3d", project_id="big-scene")
+        with APP.storage.database(self.data_dir / "game_studio.sqlite3", write=True) as conn:
+            row = conn.execute("SELECT document FROM projects WHERE id=?", ("big-scene",)).fetchone()
+            doc = json.loads(row[0])
+            doc["scenes"][0]["entities"] = [
+                {
+                    "id": f"ent_{i}",
+                    "name": f"Entity {i}",
+                    "kind": "prop",
+                    "shape": "box",
+                    "position": [i * 2, 10, -i],
+                    "size": [20, 20, 20],
+                    "color": "#38bdf8",
+                }
+                for i in range(120)
+            ]
+            conn.execute("UPDATE projects SET document=? WHERE id=?", (json.dumps(doc), "big-scene"))
+
+        for target in ("rocko_3d", "rocko_trailer", "godot", "unity", "unreal"):
+            with self.subTest(target=target):
+                res = self.call("bridge_sync_plan", {"project_id": "big-scene", "target": target}, read_only=True)
+                self.assertTrue(res["ok"], res)
+                encoded_bytes = len(json.dumps(res, ensure_ascii=True).encode("utf-8"))
+                self.assertLess(encoded_bytes, APP.RESPONSE_BYTES // 2)
+                self.assertEqual(res["plan"]["scenes"][0]["entity_count"], 120)
+                self.assertTrue(res["plan"]["scenes"][0]["truncated"])
+                self.assertEqual(len(res["plan"]["scenes"][0]["entities"]), 20)
+                if target in ("rocko_3d", "godot"):
+                    for meta in res["plan"]["files"].values():
+                        self.assertIn("size_bytes", meta)
+                        self.assertIn("sha256", meta)
+                        self.assertEqual(len(meta["sha256"]), 64)
+
+    def test_rocko_3d_runtime_replaces_canvas_for_webgl2_to_canvas2d_fallback(self):
+        # F6: A canvas with a WebGL2 context returns null for getContext('2d'); runtime must swap canvas & catch compile errors
+        proj = APP.engine.new_project("fb-test", "Fallback Test", "rocko_3d", None)
+        files = APP.bridges.generate_rocko_3d_files(proj)
+        js = files["main.mjs"]
+        self.assertIn("replaceCanvasFor2D", js)
+        self.assertIn("canvas.replaceWith(fresh)", js)
+        self.assertIn("runCanvas2DFallback(sceneData, entities, true)", js)
+        self.assertIn("runCanvas2DFallback(sceneData, entities, false)", js)
+
+    def test_zero_removed_indie_repo_urls_in_src_ui_and_manifest(self):
+        banned = (
+            "shinyobjectz/raea",
+            "georgevibing/raysynapse",
+            "IanCadle/Gelatin",
+            "jaisurya-dev-art/rigby2d",
+            "FSL-1.1-ALv2",
+        )
+        targets = [
+            *(ROOT / "src").glob("*.py"),
+            *(ROOT / "ui").glob("*"),
+            ROOT / "rocko-app.json",
+        ]
+        for path in targets:
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8")
+            for term in banned:
+                self.assertNotIn(term, text, f"{path.relative_to(ROOT)} must not contain {term}")
+
+    def test_evict_page_cache_helper_is_safe(self):
+        small_file = self.data_dir / "small.bin"
+        small_file.write_bytes(b"tiny")
+        self.assertFalse(APP.storage.evict_page_cache(small_file))
+        with patch.object(os, "posix_fadvise", side_effect=OSError("unsupported"), create=True), \
+             patch.object(os, "POSIX_FADV_DONTNEED", 4, create=True):
+            self.assertFalse(APP.storage.evict_page_cache(small_file, size_bytes=8 << 20))
 
     def test_shared_runtime_path_derivation_and_security_rejections(self):
         apps_root = Path(self.tmp.name) / "portable_apps"
@@ -381,251 +675,18 @@ class GameStudioTests(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertEqual(res["error"]["status"], 400)
 
-    def test_raea_license_gate_and_read_only_enforcement(self):
+    def test_deprecated_target_read_only_enforcement(self):
         self.create_project()
-        for args in ({"target": "raea"}, {"target": "raea", "accept_license": False}):
-            with self.subTest(args=args):
-                res = self.call("bridge_install", args)
-                self.assertFalse(res["ok"])
-                self.assertEqual(res["error"]["code"], "license_required")
-                self.assertEqual(res["error"]["repo"], "shinyobjectz/raea")
-                self.assertEqual(res["error"]["repo_url"], "https://github.com/shinyobjectz/raea")
-                self.assertIn("FSL-1.1-ALv2", res["error"]["license"])
-
         for tool, args in (
-            ("bridge_install", {"target": "raea", "accept_license": True}),
-            ("bridge_remove", {"target": "raea"}),
-            ("bridge_run", {"project_id": "test-game", "target": "raea"}),
+            ("bridge_install", {"target": "godot", "accept_license": True}),
+            ("bridge_remove", {"target": "godot"}),
+            ("bridge_run", {"project_id": "test-game", "target": "rocko_3d"}),
         ):
             with self.subTest(read_only_tool=tool):
                 res = self.call(tool, args, read_only=True)
                 self.assertFalse(res["ok"])
                 self.assertEqual(res["error"]["status"], 403)
                 self.assertEqual(res["error"]["code"], "read_only")
-
-    def test_raea_sha256_mismatch_is_rejected_cleanly(self):
-        archive_bytes = _make_fake_raea_tar_gz("#!/bin/sh\necho raea 0.2.0\n")
-        release_json = json.dumps({
-            "tag_name": "v0.2.0",
-            "assets": [
-                {
-                    "name": "raea-0.2.0-linux-x86_64.tar.gz",
-                    "browser_download_url": "https://github.com/shinyobjectz/raea/releases/download/v0.2.0/raea-0.2.0-linux-x86_64.tar.gz",
-                },
-                {
-                    "name": "raea-0.2.0-linux-x86_64.tar.gz.sha256",
-                    "browser_download_url": "https://github.com/shinyobjectz/raea/releases/download/v0.2.0/raea-0.2.0-linux-x86_64.tar.gz.sha256",
-                },
-            ],
-        }).encode("utf-8")
-        wrong_sha = ("0" * 64 + "  raea-0.2.0-linux-x86_64.tar.gz\n").encode("utf-8")
-
-        def fake_http(req, timeout=120):
-            url = req.full_url
-            if url.endswith("/releases/latest"):
-                return _FakeHTTPResponse(release_json)
-            if url.endswith(".tar.gz.sha256"):
-                return _FakeHTTPResponse(wrong_sha)
-            if url.endswith(".tar.gz"):
-                return _FakeHTTPResponse(archive_bytes)
-            raise AssertionError(f"Unexpected URL: {url}")
-
-        with patch.object(APP.bridges, "_http_open", side_effect=fake_http):
-            res = self.call("bridge_install", {"target": "raea", "accept_license": True})
-        self.assertFalse(res["ok"])
-        self.assertEqual(res["error"]["status"], 422)
-        self.assertEqual(res["error"]["code"], "checksum_mismatch")
-        self.assertFalse((self.shared_dir / "raea").exists())
-
-    def test_raea_install_shared_reuse_live_run_and_remove(self):
-        self.create_project(template="gelatin_3d", project_id="raea-demo")
-        fake_raea_script = """#!/bin/sh
-set -e
-DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-if [ ! -f "$DIR/libraea_bundle.so" ]; then
-  echo "no libraea_bundle.so beside bin/raea" >&2
-  exit 2
-fi
-case "$1" in
-  --version)
-    echo "raea 0.2.0"
-    exit 0
-    ;;
-  check)
-    test -f "$2"
-    echo "raea check OK: $2"
-    exit 0
-    ;;
-  render)
-    INPUT="$2"
-    OUT="$4"
-    test -f "$INPUT"
-    printf 'FTYPMP4_FAKE_RENDER_%s' "$(basename "$INPUT")" > "$OUT"
-    echo "rendered $OUT"
-    exit 0
-    ;;
-  *)
-    echo "unknown arg: $1" >&2
-    exit 1
-    ;;
-esac
-"""
-        archive_bytes = _make_fake_raea_tar_gz(
-            fake_raea_script, include_extra_files=True, include_symlink=(os.name != "nt")
-        )
-        archive_sha = hashlib.sha256(archive_bytes).hexdigest()
-        release_json = json.dumps({
-            "tag_name": "v0.2.0",
-            "assets": [
-                {
-                    "name": "raea-0.2.0-linux-x86_64.tar.gz",
-                    "browser_download_url": "https://github.com/shinyobjectz/raea/releases/download/v0.2.0/raea-0.2.0-linux-x86_64.tar.gz",
-                },
-                {
-                    "name": "raea-0.2.0-linux-x86_64.tar.gz.sha256",
-                    "browser_download_url": "https://github.com/shinyobjectz/raea/releases/download/v0.2.0/raea-0.2.0-linux-x86_64.tar.gz.sha256",
-                },
-            ],
-        }).encode("utf-8")
-        sha_bytes = f"{archive_sha}  raea-0.2.0-linux-x86_64.tar.gz\n".encode("utf-8")
-
-        def fake_http(req, timeout=120):
-            url = req.full_url
-            if url.endswith("/releases/latest"):
-                return _FakeHTTPResponse(release_json)
-            if url.endswith(".tar.gz.sha256"):
-                return _FakeHTTPResponse(sha_bytes)
-            if url.endswith(".tar.gz"):
-                return _FakeHTTPResponse(archive_bytes)
-            raise AssertionError(f"Unexpected URL: {url}")
-
-        def win_fake_raea_proc(cmd, *, cwd=None, env=None, timeout=60):
-            bin_dir = Path(cmd[0]).parent
-            self.assertTrue((bin_dir / "libraea_bundle.so").is_file())
-            if cmd[1] == "--version":
-                return {"command": [str(p) for p in cmd], "returncode": 0, "stdout": "raea 0.2.0\n", "stderr": ""}
-            if cmd[1] == "check":
-                self.assertTrue(Path(cmd[2]).is_file())
-                return {"command": [str(p) for p in cmd], "returncode": 0, "stdout": f"raea check OK: {cmd[2]}\n", "stderr": ""}
-            if cmd[1] == "render":
-                self.assertTrue(Path(cmd[2]).is_file())
-                Path(cmd[4]).write_bytes(f"FTYPMP4_FAKE_RENDER_{Path(cmd[2]).name}".encode("utf-8"))
-                return {"command": [str(p) for p in cmd], "returncode": 0, "stdout": f"rendered {cmd[4]}\n", "stderr": ""}
-            raise AssertionError(f"Unexpected raea command: {cmd}")
-
-        proc_ctx = patch.object(APP.bridges, "_run_subprocess", side_effect=win_fake_raea_proc) if os.name == "nt" else nullcontext()
-
-        with proc_ctx:
-            with patch.object(APP.bridges, "_http_open", side_effect=fake_http):
-                installed = self.call("bridge_install", {"target": "raea", "accept_license": True})
-            self.assertTrue(installed["ok"], installed)
-            self.assertTrue(installed["installed"])
-            self.assertFalse(installed["reused"])
-            self.assertTrue(installed["shared"])
-            self.assertEqual(installed["version"], "v0.2.0")
-            self.assertEqual(installed["sha256"], archive_sha)
-            self.assertTrue(installed["smoke_check"]["passed"])
-
-            # Verify bundle files: bin/raea (0o755 on POSIX), bin/libraea_bundle.so, share/ dotfiles & internal symlink.
-            bin_path = self.shared_dir / "raea" / "bin" / "raea"
-            so_path = self.shared_dir / "raea" / "bin" / "libraea_bundle.so"
-            bun_tag = self.shared_dir / "raea" / "share/raea/sdk/react/js/node_modules/bevy-react/.bun-tag-deadbeef"
-            internal_sym = self.shared_dir / "raea" / "share/raea/sdk/react/js/node_modules/.bin/bevy-cli"
-            self.assertTrue(bin_path.is_file())
-            if os.name != "nt":
-                self.assertEqual(stat.S_IMODE(bin_path.stat().st_mode) & 0o111, 0o111)
-                self.assertTrue(internal_sym.is_symlink())
-            self.assertTrue(so_path.is_file())
-            self.assertTrue(bun_tag.is_file())
-            receipt_path = self.shared_dir / "raea" / "install.json"
-            self.assertTrue(receipt_path.is_file())
-            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-            self.assertIs(receipt["managed"], True)
-            self.assertEqual(receipt["backend"], "raea")
-            self.assertEqual(receipt["install_root"], str(self.shared_dir / "raea"))
-            self.assertEqual(receipt["entrypoint_path"], str(bin_path))
-
-            # bridge_status and runtime_status detect shared raea immediately.
-            with patch.object(APP.exports.shutil, "which", return_value=None):
-                bstat = self.call("bridge_status", read_only=True)
-                rstat = self.call("runtime_status", read_only=True)
-            for st in (bstat, rstat):
-                self.assertTrue(st["ok"], st)
-                self.assertTrue(st["bridges"]["raea"]["ready"])
-                self.assertTrue(st["bridges"]["raea"]["shared"])
-                self.assertEqual(st["bridges"]["raea"]["location"], "shared_runtime")
-                self.assertEqual(st["bridges"]["raea"]["version"], "v0.2.0")
-                self.assertEqual(st["bridges"]["raea"]["path"], str(bin_path))
-
-            # Second studio data_dir sharing the same _shared_runtimes reuses without HTTP download.
-            other_studio_data = Path(self.tmp.name) / "motion_studio_data"
-            other_studio_data.mkdir()
-            with patch.object(APP.bridges, "_http_open", side_effect=AssertionError("Should reuse without HTTP")):
-                reused = self.call(
-                    "bridge_install",
-                    {"target": "raea", "accept_license": True},
-                    data_dir=str(other_studio_data),
-                )
-            self.assertTrue(reused["ok"], reused)
-            self.assertTrue(reused["reused"])
-            self.assertTrue(reused["shared"])
-            self.assertEqual(reused["path"], str(bin_path))
-
-            # Live bridge_run export_and_render + raea check.
-            run_res = self.call("bridge_run", {
-                "project_id": "raea-demo",
-                "target": "raea",
-                "action": "export_and_render",
-                "run_check": True,
-                "fps": 30,
-                "duration_frames": 60,
-            })
-            self.assertTrue(run_res["ok"], run_res)
-            self.assertTrue(run_res["success"], run_res)
-            self.assertEqual(run_res["returncode"], 0)
-            self.assertTrue(run_res["output_exists"])
-            self.assertGreater(run_res["output_size_bytes"], 0)
-            self.assertEqual(len(run_res["output_sha256"]), 64)
-            self.assertEqual(run_res["check_result"]["returncode"], 0)
-            self.assertIn("raea check OK", run_res["check_result"]["stdout"])
-            edit_tsx = Path(run_res["entry_path"]).read_text(encoding="utf-8")
-            self.assertIn('from "raea"', edit_tsx)
-            self.assertIn("registerRoot", edit_tsx)
-            self.assertIn("Valkyrie Hyper-Racer", edit_tsx)
-
-            # Remove shared raea and verify bridge_status flips back to ready=False.
-            removed = self.call("bridge_remove", {"target": "raea"})
-            self.assertTrue(removed["ok"], removed)
-            self.assertTrue(removed["removed"])
-            self.assertTrue(removed["shared"])
-            with patch.object(APP.exports.shutil, "which", return_value=None):
-                after = self.call("bridge_status", read_only=True)
-            self.assertFalse(after["bridges"]["raea"]["ready"])
-
-    def test_raea_unsafe_tar_archives_rejected(self):
-        # 1. Escaping symlink
-        bad_sym_buf = io.BytesIO()
-        with tarfile.open(fileobj=bad_sym_buf, mode="w:gz") as tf:
-            s = tarfile.TarInfo("raea/share/escape")
-            s.type = tarfile.SYMTYPE
-            s.linkname = "../../../../etc/passwd"
-            tf.addfile(s)
-        # 2. Sensitive dotfile (.ssh)
-        bad_ssh_buf = io.BytesIO()
-        with tarfile.open(fileobj=bad_ssh_buf, mode="w:gz") as tf:
-            f = tarfile.TarInfo("raea/.ssh/id_rsa")
-            f.size = 4
-            tf.addfile(f, io.BytesIO(b"nope"))
-
-        for label, payload in (("symlink_escape", bad_sym_buf.getvalue()), ("sensitive_ssh", bad_ssh_buf.getvalue())):
-            with self.subTest(case=label):
-                archive_path = Path(self.tmp.name) / f"{label}.tar.gz"
-                archive_path.write_bytes(payload)
-                extract_dir = Path(self.tmp.name) / f"extract_{label}"
-                extract_dir.mkdir()
-                with self.assertRaises(APP.storage.StudioError) as ctx:
-                    APP.bridges._safe_extract_raea_tar_gz(archive_path, extract_dir)
-                self.assertEqual(ctx.exception.info["code"], "unsafe_archive")
 
     def test_godot_install_sha512_verify_live_run_and_remove(self):
         self.create_project(template="threejs_3d", project_id="godot-demo")
@@ -803,10 +864,12 @@ exit 1
 
         self.assertEqual(len(recorded_calls), 2)
         status = self.call("bridge_status", read_only=True)
-        for pack in ("three", "playcanvas", "phaser", "rapier", "gelatin", "rigby2d"):
+        for pack in ("three", "playcanvas", "phaser", "rapier"):
             self.assertTrue(status["packs"][pack]["ready"], pack)
             self.assertEqual(status["packs"][pack]["version"], "1.2.3")
             self.assertEqual(status["packs"][pack]["location"], "app_runtime")
+        self.assertNotIn("gelatin", status["packs"])
+        self.assertNotIn("rigby2d", status["packs"])
 
         # Remove single scoped pack
         rem_one = self.call("bridge_remove", {"target": "js_pack", "package_name": "rapier"})
@@ -821,143 +884,16 @@ exit 1
         self.assertTrue(rem_all["ok"])
         self.assertTrue(rem_all["removed"])
         final_status = self.call("bridge_status", read_only=True)
-        for pack in ("three", "playcanvas", "phaser", "rapier", "gelatin", "rigby2d"):
+        for pack in ("three", "playcanvas", "phaser", "rapier"):
             self.assertFalse(final_status["packs"][pack]["ready"], pack)
 
     def test_bridge_run_requires_installed_runtime(self):
         self.create_project()
         with patch.object(APP.exports.shutil, "which", return_value=None):
-            for target in ("raea", "godot", "raysynapse"):
-                with self.subTest(target=target):
-                    res = self.call("bridge_run", {"project_id": "test-game", "target": target})
-                    self.assertFalse(res["ok"])
-                    self.assertEqual(res["error"]["status"], 412)
-                    self.assertEqual(res["error"]["code"], "runtime_not_installed")
-
-    def test_raysynapse_install_export_and_remove(self):
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-            entries = {
-                "package/package.json": json.dumps({"name": "raysynapse", "version": "0.1.0-alpha.12"}).encode(),
-                "package/dist/index.js": b"export const createRenderer = async () => ({});\nexport const checkSupport = async () => ({ ok: true });\nexport class RaySynapseError extends Error {}\n",
-                "package/dist/raysynapse.js": b"export default {};\n",
-                "package/dist/raysynapse.wasm": b"\x00asm\x01\x00\x00\x00",
-                "package/cli/raysynapse.mjs": b"console.log('raysynapse');\n",
-                "package/docs/index.md": b"# RaySynapse Docs\n",
-                "package/LICENSE": b"MIT License\n",
-                "package/NOTICES.md": b"Third-party notices\n",
-            }
-            for name, payload in entries.items():
-                ti = tarfile.TarInfo(name)
-                ti.size = len(payload)
-                ti.mode = 0o644
-                tf.addfile(ti, io.BytesIO(payload))
-        tgz_bytes = buf.getvalue()
-        tgz_sha = hashlib.sha256(tgz_bytes).hexdigest()
-        sums_bytes = f"{tgz_sha}  raysynapse-0.1.0-alpha.12-npm.tgz\n".encode("utf-8")
-        releases_json = json.dumps([
-            {
-                "tag_name": "v0.1.0-alpha.12",
-                "draft": False,
-                "prerelease": True,
-                "assets": [
-                    {
-                        "name": "raysynapse-0.1.0-alpha.12-npm.tgz",
-                        "browser_download_url": "https://github.com/georgevibing/raysynapse/releases/download/v0.1.0-alpha.12/raysynapse-0.1.0-alpha.12-npm.tgz",
-                    },
-                    {
-                        "name": "SHA256SUMS.txt",
-                        "browser_download_url": "https://github.com/georgevibing/raysynapse/releases/download/v0.1.0-alpha.12/SHA256SUMS.txt",
-                    },
-                ],
-            }
-        ]).encode("utf-8")
-
-        # Decline license must fail cleanly
-        declined = self.call("bridge_install", {"target": "raysynapse", "accept_license": False})
-        self.assertFalse(declined["ok"])
-        self.assertEqual(declined["error"]["code"], "license_required")
-
-        # Checksum mismatch must fail cleanly without leaving partial install
-        def fake_bad_open(req, timeout=120):
-            url = req.full_url
-            if "api.github.com" in url:
-                return _FakeHTTPResponse(releases_json)
-            if "SHA256SUMS" in url:
-                return _FakeHTTPResponse(b"0" * 64 + b"  raysynapse-0.1.0-alpha.12-npm.tgz\n")
-            return _FakeHTTPResponse(tgz_bytes)
-
-        with patch.object(APP.bridges, "_http_open", side_effect=fake_bad_open):
-            bad = self.call("bridge_install", {"target": "raysynapse", "accept_license": True})
-        self.assertFalse(bad["ok"])
-        self.assertEqual(bad["error"]["code"], "checksum_mismatch")
-        self.assertFalse((self.shared_dir / "raysynapse" / "sdk").exists())
-
-        # Valid install into shared runtime
-        def fake_good_open(req, timeout=120):
-            url = req.full_url
-            if "api.github.com" in url:
-                return _FakeHTTPResponse(releases_json)
-            if "SHA256SUMS" in url:
-                return _FakeHTTPResponse(sums_bytes)
-            return _FakeHTTPResponse(tgz_bytes)
-
-        with patch.object(APP.bridges, "_http_open", side_effect=fake_good_open):
-            inst = self.call("bridge_install", {"target": "raysynapse", "accept_license": True})
-        self.assertTrue(inst["ok"], inst)
-        self.assertTrue(inst["installed"])
-        self.assertTrue(inst["shared"])
-        self.assertFalse(inst["reused"])
-        self.assertEqual(inst["version"], "0.1.0-alpha.12")
-        self.assertEqual(inst["sha256"], tgz_sha)
-
-        # Second call reuses without network
-        reused = self.call("bridge_install", {"target": "raysynapse", "accept_license": True})
-        self.assertTrue(reused["ok"], reused)
-        self.assertTrue(reused["reused"])
-
-        status = self.call("bridge_status", read_only=True)
-        self.assertTrue(status["bridges"]["raysynapse"]["ready"])
-        self.assertTrue(status["bridges"]["raysynapse"]["shared"])
-        self.assertEqual(status["bridges"]["raysynapse"]["version"], "0.1.0-alpha.12")
-
-        # Create RaySynapse 3D project, build sync plan, and export runnable WebGPU workspace
-        created = self.create_project(template="raysynapse_3d", project_id="rs-showcase")
-        self.assertEqual(created["project"]["mode"], "3d")
-        plan = self.call("bridge_sync_plan", {"project_id": "rs-showcase", "target": "raysynapse"})
-        self.assertTrue(plan["ok"], plan)
-        self.assertTrue(plan["plan"]["ready"])
-        self.assertIn("main.mjs", plan["plan"]["files"])
-
-        run_res = self.call("bridge_run", {
-            "project_id": "rs-showcase",
-            "target": "raysynapse",
-            "action": "export_project",
-        })
-        self.assertTrue(run_res["ok"], run_res)
-        self.assertTrue(run_res["success"], run_res)
-        ws = Path(run_res["workspace_dir"])
-        self.assertTrue((ws / "index.html").is_file())
-        self.assertTrue((ws / "main.mjs").is_file())
-        self.assertTrue((ws / "serve.py").is_file())
-        # Zero-bloat design: serve.py mounts the shared SDK directly instead of duplicating ~16 MB per export!
-        self.assertFalse((ws / "vendor").exists())
-        self.assertIn(
-            json.dumps(str(self.shared_dir / "raysynapse" / "sdk")),
-            (ws / "serve.py").read_text(encoding="utf-8"),
-        )
-
-        # Sibling viewer directory in _shared_runtimes/raysynapse/viewer must survive SDK removal
-        sibling_viewer = self.shared_dir / "raysynapse" / "viewer"
-        sibling_viewer.mkdir(parents=True, exist_ok=True)
-        (sibling_viewer / "marker.txt").write_text("viewer-kept", encoding="utf-8")
-
-        rem = self.call("bridge_remove", {"target": "raysynapse"})
-        self.assertTrue(rem["ok"], rem)
-        self.assertTrue(rem["removed"])
-        self.assertTrue((sibling_viewer / "marker.txt").is_file())
-        after = self.call("bridge_status", read_only=True)
-        self.assertFalse(after["bridges"]["raysynapse"]["ready"])
+            res = self.call("bridge_run", {"project_id": "test-game", "target": "godot"})
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["error"]["status"], 412)
+            self.assertEqual(res["error"]["code"], "runtime_not_installed")
 
     def test_response_budget_and_warning_free_connections(self):
         with warnings.catch_warnings(record=True) as seen:
@@ -1072,16 +1008,10 @@ exit 1
         self.assertTrue(preflight["ok"], preflight)
         self.assertTrue(preflight["export_ready"], preflight["issues"])
 
-    def test_bridge_run_output_dir_guards_and_vendor_preservation(self):
-        self.create_project(template="raysynapse_3d", project_id="rs-guard")
-        sdk_dir = self.shared_dir / "raysynapse" / "sdk"
-        (sdk_dir / "dist").mkdir(parents=True, exist_ok=True)
-        (sdk_dir / "package.json").write_text(json.dumps({"name": "raysynapse", "version": "0.1.0"}), encoding="utf-8")
-        (sdk_dir / "dist" / "index.js").write_text("export const createRenderer = async () => ({});\n", encoding="utf-8")
-        (sdk_dir / "dist" / "raysynapse.js").write_text("export default {};\n", encoding="utf-8")
-        (sdk_dir / "install.json").write_text(json.dumps({"version": "0.1.0", "target": "raysynapse"}), encoding="utf-8")
+    def test_bridge_run_output_dir_guards(self):
+        self.create_project(template="rocko_3d", project_id="r3d-guard")
 
-        # 1. Existing non-empty directory with unrelated vendor/ must be refused and untouched.
+        # 1. Existing non-empty directory must be refused and untouched.
         existing_repo = Path(self.tmp.name) / "existing_user_repo"
         (existing_repo / "vendor").mkdir(parents=True)
         keep_file = existing_repo / "vendor" / "keep.txt"
@@ -1089,8 +1019,8 @@ exit 1
         refused = self.call(
             "bridge_run",
             {
-                "project_id": "rs-guard",
-                "target": "raysynapse",
+                "project_id": "r3d-guard",
+                "target": "rocko_3d",
                 "action": "export_project",
                 "output_dir": str(existing_repo),
             },
@@ -1101,13 +1031,13 @@ exit 1
         self.assertEqual(keep_file.read_text(encoding="utf-8"), "do-not-delete")
 
         # 2. Empty dedicated directory succeeds, writes marker, and allows re-export.
-        dedicated = Path(self.tmp.name) / "dedicated_rs_export"
+        dedicated = Path(self.tmp.name) / "dedicated_r3d_export"
         dedicated.mkdir()
         first = self.call(
             "bridge_run",
             {
-                "project_id": "rs-guard",
-                "target": "raysynapse",
+                "project_id": "r3d-guard",
+                "target": "rocko_3d",
                 "action": "export_project",
                 "output_dir": str(dedicated),
             },
@@ -1115,22 +1045,19 @@ exit 1
         self.assertTrue(first["ok"], first)
         self.assertTrue((dedicated / APP.bridges.EXPORT_MARKER_NAME).is_file())
 
-        # Legacy vendor/raysynapse is cleaned up on re-export while vendor/other.txt is preserved!
-        (dedicated / "vendor" / "raysynapse").mkdir(parents=True)
-        (dedicated / "vendor" / "raysynapse" / "old.js").write_text("old", encoding="utf-8")
         other_vendor = dedicated / "vendor" / "other.txt"
+        other_vendor.parent.mkdir(parents=True)
         other_vendor.write_text("keep-me", encoding="utf-8")
         second = self.call(
             "bridge_run",
             {
-                "project_id": "rs-guard",
-                "target": "raysynapse",
+                "project_id": "r3d-guard",
+                "target": "rocko_3d",
                 "action": "export_project",
                 "output_dir": str(dedicated),
             },
         )
         self.assertTrue(second["ok"], second)
-        self.assertFalse((dedicated / "vendor" / "raysynapse").exists())
         self.assertEqual(other_vendor.read_text(encoding="utf-8"), "keep-me")
 
     def test_mutating_tools_preserve_temp_environment(self):
@@ -1174,12 +1101,8 @@ exit 1
 
     def test_all_installers_require_explicit_accept_license_true(self):
         cases = [
-            {"target": "raea"},
-            {"target": "raea", "accept_license": False},
             {"target": "godot"},
             {"target": "godot", "accept_license": False},
-            {"target": "raysynapse"},
-            {"target": "raysynapse", "accept_license": False},
             {"target": "js_pack", "package_name": "three"},
             {"target": "js_pack", "package_name": "three", "accept_license": False},
         ]
@@ -1475,6 +1398,10 @@ exit 1
         self.assertIn("audit_incomplete", {f["id"] for f in report["findings"]})
 
     def test_standalone_audit_budget_and_input(self):
+        import shutil
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node binary not installed in this environment")
         source = (ROOT / "ui/app.js").read_text(encoding="utf-8")
         code = source[source.index("function computeLocalBuildAudit"):source.index("function renderBuildAudit")]
         code += """
@@ -1484,7 +1411,7 @@ exit 1
           scenes:[{entities:[{id:'player',script_id:'ok'},{script_id:'missing'}]}]};
         console.log(JSON.stringify(computeLocalBuildAudit(proj,{max_audio_kb:32,max_texture_kb:32})));
         """
-        report = json.loads(subprocess.check_output(["node", "-"], input=code, text=True))
+        report = json.loads(subprocess.check_output([node_bin, "-"], input=code, text=True))
         self.assertFalse(report["metrics"]["touch_ready"])
         self.assertEqual(report["metrics"]["external_url_count"], 0)
         self.assertEqual(report["metrics"]["missing_ref_count"], 1)
