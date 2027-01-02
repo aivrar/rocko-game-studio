@@ -323,6 +323,14 @@ def download_to_file(url, dest_path, *, max_bytes=MAX_DOWNLOAD_BYTES, timeout=12
                 out.write(chunk)
                 h256.update(chunk)
                 h512.update(chunk)
+            out.flush()
+            fadvise = getattr(os, "posix_fadvise", None)
+            dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
+            if fadvise is not None and dontneed is not None and total >= (4 << 20):
+                try:
+                    fadvise(out.fileno(), 0, 0, dontneed)
+                except (OSError, ValueError):
+                    pass
     except StudioError:
         dest_path.unlink(missing_ok=True)
         raise
@@ -350,6 +358,14 @@ def _file_sha256(path):
             if not chunk:
                 break
             hasher.update(chunk)
+        fadvise = getattr(os, "posix_fadvise", None)
+        dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
+        if fadvise is not None and dontneed is not None:
+            try:
+                if os.fstat(stream.fileno()).st_size >= (4 << 20):
+                    fadvise(stream.fileno(), 0, 0, dontneed)
+            except (OSError, ValueError):
+                pass
     return hasher.hexdigest()
 
 
